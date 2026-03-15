@@ -18,10 +18,12 @@ from hermes_cli.models import provider_label
 from hermes_cli.runtime_provider import resolve_requested_provider
 from hermes_constants import OPENROUTER_MODELS_URL
 
+
 def check_mark(ok: bool) -> str:
     if ok:
         return color("✓", Colors.GREEN)
     return color("✗", Colors.RED)
+
 
 def redact_key(key: str) -> str:
     """Redact an API key for display."""
@@ -37,6 +39,7 @@ def _format_iso_timestamp(value) -> str:
     if not value or not isinstance(value, str):
         return "(unknown)"
     from datetime import datetime, timezone
+
     text = value.strip()
     if not text:
         return "(unknown)"
@@ -79,14 +82,24 @@ def _effective_provider_label() -> str:
 
 def show_status(args):
     """Show status of all Hermes Agent components."""
-    show_all = getattr(args, 'all', False)
-    deep = getattr(args, 'deep', False)
-    
+    show_all = getattr(args, "all", False)
+    deep = getattr(args, "deep", False)
+
     print()
-    print(color("┌─────────────────────────────────────────────────────────┐", Colors.CYAN))
-    print(color("│                 ⚕ Hermes Agent Status                  │", Colors.CYAN))
-    print(color("└─────────────────────────────────────────────────────────┘", Colors.CYAN))
-    
+    print(
+        color(
+            "┌─────────────────────────────────────────────────────────┐", Colors.CYAN
+        )
+    )
+    print(
+        color("│                 ⚕ Hermes Agent Status                  │", Colors.CYAN)
+    )
+    print(
+        color(
+            "└─────────────────────────────────────────────────────────┘", Colors.CYAN
+        )
+    )
+
     # =========================================================================
     # Environment
     # =========================================================================
@@ -94,9 +107,11 @@ def show_status(args):
     print(color("◆ Environment", Colors.CYAN, Colors.BOLD))
     print(f"  Project:      {PROJECT_ROOT}")
     print(f"  Python:       {sys.version.split()[0]}")
-    
+
     env_path = get_env_path()
-    print(f"  .env file:    {check_mark(env_path.exists())} {'exists' if env_path.exists() else 'not found'}")
+    print(
+        f"  .env file:    {check_mark(env_path.exists())} {'exists' if env_path.exists() else 'not found'}"
+    )
 
     try:
         config = load_config()
@@ -105,13 +120,13 @@ def show_status(args):
 
     print(f"  Model:        {_configured_model_label(config)}")
     print(f"  Provider:     {_effective_provider_label()}")
-    
+
     # =========================================================================
     # API Keys
     # =========================================================================
     print()
     print(color("◆ API Keys", Colors.CYAN, Colors.BOLD))
-    
+
     keys = {
         "OpenRouter": "OPENROUTER_API_KEY",
         "OpenAI": "OPENAI_API_KEY",
@@ -127,7 +142,7 @@ def show_status(args):
         "ElevenLabs": "ELEVENLABS_API_KEY",
         "GitHub": "GITHUB_TOKEN",
     }
-    
+
     for name, env_var in keys.items():
         value = get_env_value(env_var) or ""
         has_key = bool(value)
@@ -135,12 +150,12 @@ def show_status(args):
         print(f"  {name:<12}  {check_mark(has_key)} {display}")
 
     anthropic_value = (
-        get_env_value("ANTHROPIC_TOKEN")
-        or get_env_value("ANTHROPIC_API_KEY")
-        or ""
+        get_env_value("ANTHROPIC_TOKEN") or get_env_value("ANTHROPIC_API_KEY") or ""
     )
     anthropic_display = redact_key(anthropic_value) if not show_all else anthropic_value
-    print(f"  {'Anthropic':<12}  {check_mark(bool(anthropic_value))} {anthropic_display}")
+    print(
+        f"  {'Anthropic':<12}  {check_mark(bool(anthropic_value))} {anthropic_display}"
+    )
 
     # =========================================================================
     # Auth Providers (OAuth)
@@ -149,12 +164,23 @@ def show_status(args):
     print(color("◆ Auth Providers", Colors.CYAN, Colors.BOLD))
 
     try:
-        from hermes_cli.auth import get_nous_auth_status, get_codex_auth_status
+        from hermes_cli.auth import (
+            get_nous_auth_status,
+            get_codex_auth_status,
+            get_github_copilot_auth_status,
+        )
+
         nous_status = get_nous_auth_status()
         codex_status = get_codex_auth_status()
+        copilot_status = get_github_copilot_auth_status("github-copilot")
+        copilot_enterprise_status = get_github_copilot_auth_status(
+            "github-copilot-enterprise"
+        )
     except Exception:
         nous_status = {}
         codex_status = {}
+        copilot_status = {}
+        copilot_enterprise_status = {}
 
     nous_logged_in = bool(nous_status.get("logged_in"))
     print(
@@ -185,6 +211,30 @@ def show_status(args):
     if codex_status.get("error") and not codex_logged_in:
         print(f"    Error:      {codex_status.get('error')}")
 
+    copilot_logged_in = bool(copilot_status.get("logged_in"))
+    print(
+        f"  {'GitHub Copilot':<12}  {check_mark(copilot_logged_in)} "
+        f"{'logged in' if copilot_logged_in else 'not logged in (run: hermes model)'}"
+    )
+    if copilot_logged_in:
+        print(f"    Base URL:   {copilot_status.get('base_url') or '(unknown)'}")
+    if copilot_status.get("error") and not copilot_logged_in:
+        print(f"    Error:      {copilot_status.get('error')}")
+
+    copilot_enterprise_logged_in = bool(copilot_enterprise_status.get("logged_in"))
+    print(
+        f"  {'Copilot Ent.':<12}  {check_mark(copilot_enterprise_logged_in)} "
+        f"{'logged in' if copilot_enterprise_logged_in else 'not logged in (run: hermes model)'}"
+    )
+    if copilot_enterprise_logged_in:
+        print(
+            f"    Base URL:   {copilot_enterprise_status.get('base_url') or '(unknown)'}"
+        )
+        if copilot_enterprise_status.get("enterprise_url"):
+            print(f"    Enterprise: {copilot_enterprise_status.get('enterprise_url')}")
+    if copilot_enterprise_status.get("error") and not copilot_enterprise_logged_in:
+        print(f"    Error:      {copilot_enterprise_status.get('error')}")
+
     # =========================================================================
     # API-Key Providers
     # =========================================================================
@@ -192,10 +242,10 @@ def show_status(args):
     print(color("◆ API-Key Providers", Colors.CYAN, Colors.BOLD))
 
     apikey_providers = {
-        "Z.AI / GLM":       ("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"),
-        "Kimi / Moonshot":  ("KIMI_API_KEY",),
-        "MiniMax":          ("MINIMAX_API_KEY",),
-        "MiniMax (China)":  ("MINIMAX_CN_API_KEY",),
+        "Z.AI / GLM": ("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"),
+        "Kimi / Moonshot": ("KIMI_API_KEY",),
+        "MiniMax": ("MINIMAX_API_KEY",),
+        "MiniMax (China)": ("MINIMAX_CN_API_KEY",),
     }
     for pname, env_vars in apikey_providers.items():
         key_val = ""
@@ -212,7 +262,7 @@ def show_status(args):
     # =========================================================================
     print()
     print(color("◆ Terminal Backend", Colors.CYAN, Colors.BOLD))
-    
+
     terminal_env = os.getenv("TERMINAL_ENV", "")
     if not terminal_env:
         # Fall back to config file value when env var isn't set
@@ -223,7 +273,7 @@ def show_status(args):
         except Exception:
             terminal_env = "local"
     print(f"  Backend:      {terminal_env}")
-    
+
     if terminal_env == "ssh":
         ssh_host = os.getenv("TERMINAL_SSH_HOST", "")
         ssh_user = os.getenv("TERMINAL_SSH_USER", "")
@@ -233,18 +283,22 @@ def show_status(args):
         docker_image = os.getenv("TERMINAL_DOCKER_IMAGE", "python:3.11-slim")
         print(f"  Docker Image: {docker_image}")
     elif terminal_env == "daytona":
-        daytona_image = os.getenv("TERMINAL_DAYTONA_IMAGE", "nikolaik/python-nodejs:python3.11-nodejs20")
+        daytona_image = os.getenv(
+            "TERMINAL_DAYTONA_IMAGE", "nikolaik/python-nodejs:python3.11-nodejs20"
+        )
         print(f"  Daytona Image: {daytona_image}")
-    
+
     sudo_password = os.getenv("SUDO_PASSWORD", "")
-    print(f"  Sudo:         {check_mark(bool(sudo_password))} {'enabled' if sudo_password else 'disabled'}")
-    
+    print(
+        f"  Sudo:         {check_mark(bool(sudo_password))} {'enabled' if sudo_password else 'disabled'}"
+    )
+
     # =========================================================================
     # Messaging Platforms
     # =========================================================================
     print()
     print(color("◆ Messaging Platforms", Colors.CYAN, Colors.BOLD))
-    
+
     platforms = {
         "Telegram": ("TELEGRAM_BOT_TOKEN", "TELEGRAM_HOME_CHANNEL"),
         "Discord": ("DISCORD_BOT_TOKEN", "DISCORD_HOME_CHANNEL"),
@@ -253,59 +307,62 @@ def show_status(args):
         "Slack": ("SLACK_BOT_TOKEN", None),
         "Email": ("EMAIL_ADDRESS", "EMAIL_HOME_ADDRESS"),
     }
-    
+
     for name, (token_var, home_var) in platforms.items():
         token = os.getenv(token_var, "")
         has_token = bool(token)
-        
+
         home_channel = ""
         if home_var:
             home_channel = os.getenv(home_var, "")
-        
+
         status = "configured" if has_token else "not configured"
         if home_channel:
             status += f" (home: {home_channel})"
-        
+
         print(f"  {name:<12}  {check_mark(has_token)} {status}")
-    
+
     # =========================================================================
     # Gateway Status
     # =========================================================================
     print()
     print(color("◆ Gateway Service", Colors.CYAN, Colors.BOLD))
-    
-    if sys.platform.startswith('linux'):
+
+    if sys.platform.startswith("linux"):
         result = subprocess.run(
             ["systemctl", "--user", "is-active", "hermes-gateway"],
             capture_output=True,
-            text=True
+            text=True,
         )
         is_active = result.stdout.strip() == "active"
-        print(f"  Status:       {check_mark(is_active)} {'running' if is_active else 'stopped'}")
+        print(
+            f"  Status:       {check_mark(is_active)} {'running' if is_active else 'stopped'}"
+        )
         print(f"  Manager:      systemd (user)")
-        
-    elif sys.platform == 'darwin':
+
+    elif sys.platform == "darwin":
         result = subprocess.run(
-            ["launchctl", "list", "ai.hermes.gateway"],
-            capture_output=True,
-            text=True
+            ["launchctl", "list", "ai.hermes.gateway"], capture_output=True, text=True
         )
         is_loaded = result.returncode == 0
-        print(f"  Status:       {check_mark(is_loaded)} {'loaded' if is_loaded else 'not loaded'}")
+        print(
+            f"  Status:       {check_mark(is_loaded)} {'loaded' if is_loaded else 'not loaded'}"
+        )
         print(f"  Manager:      launchd")
     else:
         print(f"  Status:       {color('N/A', Colors.DIM)}")
         print(f"  Manager:      (not supported on this platform)")
-    
+
     # =========================================================================
     # Cron Jobs
     # =========================================================================
     print()
     print(color("◆ Scheduled Jobs", Colors.CYAN, Colors.BOLD))
-    
+
     jobs_file = get_hermes_home() / "cron" / "jobs.json"
     if jobs_file.exists():
         import json
+
         try:
             with open(jobs_file, encoding="utf-8") as f:
                 data = json.load(f)
@@ -316,16 +373,17 @@ def show_status(args):
             print(f"  Jobs:         (error reading jobs file)")
     else:
         print(f"  Jobs:         0")
-    
+
     # =========================================================================
     # Sessions
     # =========================================================================
     print()
     print(color("◆ Sessions", Colors.CYAN, Colors.BOLD))
-    
+
     sessions_file = get_hermes_home() / "sessions" / "sessions.json"
     if sessions_file.exists():
         import json
+
         try:
             with open(sessions_file, encoding="utf-8") as f:
                 data = json.load(f)
@@ -334,35 +392,39 @@ def show_status(args):
             print(f"  Active:       (error reading sessions file)")
     else:
         print(f"  Active:       0")
-    
+
     # =========================================================================
     # Deep checks
     # =========================================================================
     if deep:
         print()
         print(color("◆ Deep Checks", Colors.CYAN, Colors.BOLD))
-        
+
         # Check OpenRouter connectivity
         openrouter_key = os.getenv("OPENROUTER_API_KEY", "")
         if openrouter_key:
             try:
                 import httpx
+
                 response = httpx.get(
                     OPENROUTER_MODELS_URL,
                     headers={"Authorization": f"Bearer {openrouter_key}"},
-                    timeout=10
+                    timeout=10,
                 )
                 ok = response.status_code == 200
-                print(f"  OpenRouter:   {check_mark(ok)} {'reachable' if ok else f'error ({response.status_code})'}")
+                print(
+                    f"  OpenRouter:   {check_mark(ok)} {'reachable' if ok else f'error ({response.status_code})'}"
+                )
             except Exception as e:
                 print(f"  OpenRouter:   {check_mark(False)} error: {e}")
-        
+
         # Check gateway port
         try:
             import socket
+
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(1)
-            result = sock.connect_ex(('127.0.0.1', 18789))
+            result = sock.connect_ex(("127.0.0.1", 18789))
             sock.close()
             # Port in use = gateway likely running
             port_in_use = result == 0
@@ -370,7 +432,7 @@ def show_status(args):
             print(f"  Port 18789:   {'in use' if port_in_use else 'available'}")
         except OSError:
             pass
-    
+
     print()
     print(color("─" * 60, Colors.DIM))
     print(color("  Run 'hermes doctor' for detailed diagnostics", Colors.DIM))

@@ -14,6 +14,7 @@ from agent.auxiliary_client import (
     resolve_provider_client,
     auxiliary_max_tokens_param,
     _read_codex_access_token,
+    _read_github_copilot_access_token,
     _get_auxiliary_provider,
     _resolve_forced_provider,
     _resolve_auto,
@@ -24,15 +25,26 @@ from agent.auxiliary_client import (
 def _clean_env(monkeypatch):
     """Strip provider env vars so each test starts clean."""
     for key in (
-        "OPENROUTER_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_KEY",
-        "OPENAI_MODEL", "LLM_MODEL", "NOUS_INFERENCE_BASE_URL",
-        "ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+        "OPENROUTER_API_KEY",
+        "OPENAI_BASE_URL",
+        "OPENAI_API_KEY",
+        "OPENAI_MODEL",
+        "LLM_MODEL",
+        "NOUS_INFERENCE_BASE_URL",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
         # Per-task provider/model/direct-endpoint overrides
-        "AUXILIARY_VISION_PROVIDER", "AUXILIARY_VISION_MODEL",
-        "AUXILIARY_VISION_BASE_URL", "AUXILIARY_VISION_API_KEY",
-        "AUXILIARY_WEB_EXTRACT_PROVIDER", "AUXILIARY_WEB_EXTRACT_MODEL",
-        "AUXILIARY_WEB_EXTRACT_BASE_URL", "AUXILIARY_WEB_EXTRACT_API_KEY",
-        "CONTEXT_COMPRESSION_PROVIDER", "CONTEXT_COMPRESSION_MODEL",
+        "AUXILIARY_VISION_PROVIDER",
+        "AUXILIARY_VISION_MODEL",
+        "AUXILIARY_VISION_BASE_URL",
+        "AUXILIARY_VISION_API_KEY",
+        "AUXILIARY_WEB_EXTRACT_PROVIDER",
+        "AUXILIARY_WEB_EXTRACT_MODEL",
+        "AUXILIARY_WEB_EXTRACT_BASE_URL",
+        "AUXILIARY_WEB_EXTRACT_API_KEY",
+        "CONTEXT_COMPRESSION_PROVIDER",
+        "CONTEXT_COMPRESSION_MODEL",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -43,12 +55,16 @@ def codex_auth_dir(tmp_path, monkeypatch):
     codex_dir = tmp_path / ".codex"
     codex_dir.mkdir()
     auth_file = codex_dir / "auth.json"
-    auth_file.write_text(json.dumps({
-        "tokens": {
-            "access_token": "codex-test-token-abc123",
-            "refresh_token": "codex-refresh-xyz",
-        }
-    }))
+    auth_file.write_text(
+        json.dumps(
+            {
+                "tokens": {
+                    "access_token": "codex-test-token-abc123",
+                    "refresh_token": "codex-refresh-xyz",
+                }
+            }
+        )
+    )
     monkeypatch.setattr(
         "agent.auxiliary_client._read_codex_access_token",
         lambda: "codex-test-token-abc123",
@@ -60,14 +76,21 @@ class TestReadCodexAccessToken:
     def test_valid_auth_store(self, tmp_path, monkeypatch):
         hermes_home = tmp_path / "hermes"
         hermes_home.mkdir(parents=True, exist_ok=True)
-        (hermes_home / "auth.json").write_text(json.dumps({
-            "version": 1,
-            "providers": {
-                "openai-codex": {
-                    "tokens": {"access_token": "tok-123", "refresh_token": "r-456"},
-                },
-            },
-        }))
+        (hermes_home / "auth.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "providers": {
+                        "openai-codex": {
+                            "tokens": {
+                                "access_token": "tok-123",
+                                "refresh_token": "r-456",
+                            },
+                        },
+                    },
+                }
+            )
+        )
         monkeypatch.setenv("HERMES_HOME", str(hermes_home))
         result = _read_codex_access_token()
         assert result == "tok-123"
@@ -75,7 +98,9 @@ class TestReadCodexAccessToken:
     def test_missing_returns_none(self, tmp_path, monkeypatch):
         hermes_home = tmp_path / "hermes"
         hermes_home.mkdir(parents=True, exist_ok=True)
-        (hermes_home / "auth.json").write_text(json.dumps({"version": 1, "providers": {}}))
+        (hermes_home / "auth.json").write_text(
+            json.dumps({"version": 1, "providers": {}})
+        )
         monkeypatch.setenv("HERMES_HOME", str(hermes_home))
         result = _read_codex_access_token()
         assert result is None
@@ -83,14 +108,18 @@ class TestReadCodexAccessToken:
     def test_empty_token_returns_none(self, tmp_path, monkeypatch):
         hermes_home = tmp_path / "hermes"
         hermes_home.mkdir(parents=True, exist_ok=True)
-        (hermes_home / "auth.json").write_text(json.dumps({
-            "version": 1,
-            "providers": {
-                "openai-codex": {
-                    "tokens": {"access_token": "  ", "refresh_token": "r"},
-                },
-            },
-        }))
+        (hermes_home / "auth.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "providers": {
+                        "openai-codex": {
+                            "tokens": {"access_token": "  ", "refresh_token": "r"},
+                        },
+                    },
+                }
+            )
+        )
         monkeypatch.setenv("HERMES_HOME", str(hermes_home))
         result = _read_codex_access_token()
         assert result is None
@@ -112,6 +141,44 @@ class TestReadCodexAccessToken:
         assert result is None
 
 
+class TestReadGitHubCopilotAccessToken:
+    def test_valid_auth_store(self, tmp_path, monkeypatch):
+        hermes_home = tmp_path / "hermes"
+        hermes_home.mkdir(parents=True, exist_ok=True)
+        (hermes_home / "auth.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "providers": {
+                        "github-copilot": {
+                            "tokens": {
+                                "access_token": "copilot-tok-123",
+                                "refresh_token": "copilot-refresh",
+                            },
+                        }
+                    },
+                }
+            )
+        )
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+        result = _read_github_copilot_access_token()
+
+        assert result == "copilot-tok-123"
+
+    def test_missing_returns_none(self, tmp_path, monkeypatch):
+        hermes_home = tmp_path / "hermes"
+        hermes_home.mkdir(parents=True, exist_ok=True)
+        (hermes_home / "auth.json").write_text(
+            json.dumps({"version": 1, "providers": {}})
+        )
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+        result = _read_github_copilot_access_token()
+
+        assert result is None
+
+
 class TestGetTextAuxiliaryClient:
     """Test the full resolution chain for get_text_auxiliary_client."""
 
@@ -125,8 +192,10 @@ class TestGetTextAuxiliaryClient:
         assert call_kwargs.kwargs["api_key"] == "or-key"
 
     def test_nous_takes_priority_over_codex(self, monkeypatch, codex_auth_dir):
-        with patch("agent.auxiliary_client._read_nous_auth") as mock_nous, \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
+        with (
+            patch("agent.auxiliary_client._read_nous_auth") as mock_nous,
+            patch("agent.auxiliary_client.OpenAI") as mock_openai,
+        ):
             mock_nous.return_value = {"access_token": "nous-tok"}
             client, model = get_text_auxiliary_client()
         assert model == "gemini-3-flash"
@@ -140,8 +209,10 @@ class TestGetTextAuxiliaryClient:
             "agent.auxiliary_client._read_codex_access_token",
             lambda: "codex-test-token-abc123",
         )
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
+        with (
+            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
+            patch("agent.auxiliary_client.OpenAI") as mock_openai,
+        ):
             client, model = get_text_auxiliary_client()
         assert model == "my-local-model"
         call_kwargs = mock_openai.call_args
@@ -158,7 +229,9 @@ class TestGetTextAuxiliaryClient:
         assert mock_openai.call_args.kwargs["base_url"] == "http://localhost:2345/v1"
         assert mock_openai.call_args.kwargs["api_key"] == "task-key"
 
-    def test_task_direct_endpoint_without_openai_key_does_not_fall_back(self, monkeypatch):
+    def test_task_direct_endpoint_without_openai_key_does_not_fall_back(
+        self, monkeypatch
+    ):
         monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
         monkeypatch.setenv("AUXILIARY_WEB_EXTRACT_BASE_URL", "http://localhost:2345/v1")
         monkeypatch.setenv("AUXILIARY_WEB_EXTRACT_MODEL", "task-model")
@@ -180,10 +253,15 @@ class TestGetTextAuxiliaryClient:
         monkeypatch.setattr("hermes_cli.config.load_config", lambda: config)
         monkeypatch.setattr("hermes_cli.runtime_provider.load_config", lambda: config)
 
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client._read_codex_access_token", return_value=None), \
-             patch("agent.auxiliary_client._resolve_api_key_provider", return_value=(None, None)), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
+        with (
+            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
+            patch("agent.auxiliary_client._read_codex_access_token", return_value=None),
+            patch(
+                "agent.auxiliary_client._resolve_api_key_provider",
+                return_value=(None, None),
+            ),
+            patch("agent.auxiliary_client.OpenAI") as mock_openai,
+        ):
             client, model = get_text_auxiliary_client()
 
         assert client is not None
@@ -192,24 +270,83 @@ class TestGetTextAuxiliaryClient:
         assert call_kwargs.kwargs["base_url"] == "http://localhost:1234/v1"
 
     def test_codex_fallback_when_nothing_else(self, codex_auth_dir):
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
+        with (
+            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
+            patch("agent.auxiliary_client.OpenAI") as mock_openai,
+        ):
             client, model = get_text_auxiliary_client()
         assert model == "gpt-5.2-codex"
         # Returns a CodexAuxiliaryClient wrapper, not a raw OpenAI client
         from agent.auxiliary_client import CodexAuxiliaryClient
+
         assert isinstance(client, CodexAuxiliaryClient)
 
     def test_returns_none_when_nothing_available(self, monkeypatch):
         monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client._read_codex_access_token", return_value=None), \
-             patch("agent.auxiliary_client._resolve_api_key_provider", return_value=(None, None)):
+        with (
+            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
+            patch("agent.auxiliary_client._read_codex_access_token", return_value=None),
+            patch(
+                "agent.auxiliary_client._resolve_api_key_provider",
+                return_value=(None, None),
+            ),
+        ):
             client, model = get_text_auxiliary_client()
         assert client is None
         assert model is None
+
+    def test_github_copilot_fallback_when_nothing_else(self, monkeypatch):
+        monkeypatch.setattr("agent.auxiliary_client._read_nous_auth", lambda: None)
+        monkeypatch.setattr(
+            "agent.auxiliary_client._read_codex_access_token", lambda: None
+        )
+        monkeypatch.setattr(
+            "agent.auxiliary_client._resolve_api_key_provider",
+            lambda: (None, None),
+        )
+        monkeypatch.setattr(
+            "hermes_cli.auth.resolve_github_copilot_runtime_credentials",
+            lambda provider_id="github-copilot": {
+                "api_key": "copilot-key",
+                "base_url": "https://api.githubcopilot.com",
+                "default_headers": {
+                    "Openai-Intent": "conversation-edits",
+                    "x-initiator": "user",
+                },
+            },
+        )
+
+        with patch("agent.auxiliary_client.OpenAI") as mock_openai:
+            client, model = get_text_auxiliary_client()
+
+        assert model == "gpt-5-mini"
+        assert (
+            mock_openai.call_args.kwargs["base_url"] == "https://api.githubcopilot.com"
+        )
+        assert (
+            mock_openai.call_args.kwargs["default_headers"]["Openai-Intent"]
+            == "conversation-edits"
+        )
+
+
+class TestResolveProviderClientGitHubCopilot:
+    def test_forced_copilot_alias_uses_copilot_runtime(self, monkeypatch):
+        monkeypatch.setattr(
+            "hermes_cli.auth.resolve_github_copilot_runtime_credentials",
+            lambda provider_id="github-copilot": {
+                "api_key": "copilot-key",
+                "base_url": "https://api.githubcopilot.com",
+                "default_headers": {"x-initiator": "user"},
+            },
+        )
+
+        with patch("agent.auxiliary_client.OpenAI") as mock_openai:
+            client, model = resolve_provider_client("copilot")
+
+        assert model == "gpt-5-mini"
+        assert mock_openai.call_args.kwargs["default_headers"]["x-initiator"] == "user"
 
 
 class TestVisionClientFallback:
@@ -228,19 +365,33 @@ class TestVisionClientFallback:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-key")
         with (
             patch("agent.auxiliary_client._read_nous_auth", return_value=None),
-            patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
-            patch("agent.anthropic_adapter.resolve_anthropic_token", return_value="sk-ant-api03-key"),
+            patch(
+                "agent.anthropic_adapter.build_anthropic_client",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "agent.anthropic_adapter.resolve_anthropic_token",
+                return_value="sk-ant-api03-key",
+            ),
         ):
             backends = get_available_vision_backends()
 
         assert "anthropic" in backends
 
-    def test_resolve_provider_client_returns_native_anthropic_wrapper(self, monkeypatch):
+    def test_resolve_provider_client_returns_native_anthropic_wrapper(
+        self, monkeypatch
+    ):
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-key")
         with (
             patch("agent.auxiliary_client._read_nous_auth", return_value=None),
-            patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
-            patch("agent.anthropic_adapter.resolve_anthropic_token", return_value="sk-ant-api03-key"),
+            patch(
+                "agent.anthropic_adapter.build_anthropic_client",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "agent.anthropic_adapter.resolve_anthropic_token",
+                return_value="sk-ant-api03-key",
+            ),
         ):
             client, model = resolve_provider_client("anthropic")
 
@@ -248,12 +399,20 @@ class TestVisionClientFallback:
         assert client.__class__.__name__ == "AnthropicAuxiliaryClient"
         assert model == "claude-haiku-4-5-20251001"
 
-    def test_vision_auto_uses_anthropic_when_no_higher_priority_backend(self, monkeypatch):
+    def test_vision_auto_uses_anthropic_when_no_higher_priority_backend(
+        self, monkeypatch
+    ):
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-key")
         with (
             patch("agent.auxiliary_client._read_nous_auth", return_value=None),
-            patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
-            patch("agent.anthropic_adapter.resolve_anthropic_token", return_value="sk-ant-api03-key"),
+            patch(
+                "agent.anthropic_adapter.build_anthropic_client",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "agent.anthropic_adapter.resolve_anthropic_token",
+                return_value="sk-ant-api03-key",
+            ),
         ):
             client, model = get_vision_auxiliary_client()
 
@@ -261,7 +420,9 @@ class TestVisionClientFallback:
         assert client.__class__.__name__ == "AnthropicAuxiliaryClient"
         assert model == "claude-haiku-4-5-20251001"
 
-    def test_selected_anthropic_provider_is_preferred_for_vision_auto(self, monkeypatch):
+    def test_selected_anthropic_provider_is_preferred_for_vision_auto(
+        self, monkeypatch
+    ):
         monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-key")
 
@@ -270,8 +431,14 @@ class TestVisionClientFallback:
 
         with (
             patch("agent.auxiliary_client._read_nous_auth", return_value=None),
-            patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
-            patch("agent.anthropic_adapter.resolve_anthropic_token", return_value="sk-ant-api03-key"),
+            patch(
+                "agent.anthropic_adapter.build_anthropic_client",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "agent.anthropic_adapter.resolve_anthropic_token",
+                return_value="sk-ant-api03-key",
+            ),
             patch("agent.auxiliary_client.OpenAI") as mock_openai,
             patch("hermes_cli.config.load_config", fake_load_config),
         ):
@@ -283,10 +450,13 @@ class TestVisionClientFallback:
 
     def test_vision_auto_includes_codex(self, codex_auth_dir):
         """Codex supports vision (gpt-5.3-codex), so auto mode should use it."""
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client.OpenAI"):
+        with (
+            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
+            patch("agent.auxiliary_client.OpenAI"),
+        ):
             client, model = get_vision_auxiliary_client()
         from agent.auxiliary_client import CodexAuxiliaryClient
+
         assert isinstance(client, CodexAuxiliaryClient)
         assert model == "gpt-5.2-codex"
 
@@ -298,8 +468,10 @@ class TestVisionClientFallback:
         """
         monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:1234/v1")
         monkeypatch.setenv("OPENAI_API_KEY", "local-key")
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
+        with (
+            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
+            patch("agent.auxiliary_client.OpenAI") as mock_openai,
+        ):
             client, model = get_vision_auxiliary_client()
         assert client is not None  # Custom endpoint picked up as fallback
 
@@ -332,8 +504,10 @@ class TestVisionClientFallback:
         assert client is not None
 
     def test_vision_uses_nous_when_available(self, monkeypatch):
-        with patch("agent.auxiliary_client._read_nous_auth") as mock_nous, \
-             patch("agent.auxiliary_client.OpenAI"):
+        with (
+            patch("agent.auxiliary_client._read_nous_auth") as mock_nous,
+            patch("agent.auxiliary_client.OpenAI"),
+        ):
             mock_nous.return_value = {"access_token": "nous-tok"}
             client, model = get_vision_auxiliary_client()
         assert model == "gemini-3-flash"
@@ -345,8 +519,10 @@ class TestVisionClientFallback:
         monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:1234/v1")
         monkeypatch.setenv("OPENAI_API_KEY", "local-key")
         monkeypatch.setenv("OPENAI_MODEL", "my-local-model")
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
+        with (
+            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
+            patch("agent.auxiliary_client.OpenAI") as mock_openai,
+        ):
             client, model = get_vision_auxiliary_client()
         assert client is not None
         assert model == "my-local-model"
@@ -356,9 +532,14 @@ class TestVisionClientFallback:
         monkeypatch.setenv("AUXILIARY_VISION_PROVIDER", "main")
         monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client._read_codex_access_token", return_value=None), \
-             patch("agent.auxiliary_client._resolve_api_key_provider", return_value=(None, None)):
+        with (
+            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
+            patch("agent.auxiliary_client._read_codex_access_token", return_value=None),
+            patch(
+                "agent.auxiliary_client._resolve_api_key_provider",
+                return_value=(None, None),
+            ),
+        ):
             client, model = get_vision_auxiliary_client()
         assert client is None
         assert model is None
@@ -366,10 +547,13 @@ class TestVisionClientFallback:
     def test_vision_forced_codex(self, monkeypatch, codex_auth_dir):
         """When forced to 'codex', vision uses Codex OAuth."""
         monkeypatch.setenv("AUXILIARY_VISION_PROVIDER", "codex")
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client.OpenAI"):
+        with (
+            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
+            patch("agent.auxiliary_client.OpenAI"),
+        ):
             client, model = get_vision_auxiliary_client()
         from agent.auxiliary_client import CodexAuxiliaryClient
+
         assert isinstance(client, CodexAuxiliaryClient)
         assert model == "gpt-5.2-codex"
 
@@ -428,8 +612,10 @@ class TestResolveForcedProvider:
         assert model is None
 
     def test_forced_nous(self, monkeypatch):
-        with patch("agent.auxiliary_client._read_nous_auth") as mock_nous, \
-             patch("agent.auxiliary_client.OpenAI"):
+        with (
+            patch("agent.auxiliary_client._read_nous_auth") as mock_nous,
+            patch("agent.auxiliary_client.OpenAI"),
+        ):
             mock_nous.return_value = {"access_token": "nous-tok"}
             client, model = _resolve_forced_provider("nous")
         assert model == "gemini-3-flash"
@@ -445,8 +631,10 @@ class TestResolveForcedProvider:
         monkeypatch.setenv("OPENAI_BASE_URL", "http://local:8080/v1")
         monkeypatch.setenv("OPENAI_API_KEY", "local-key")
         monkeypatch.setenv("OPENAI_MODEL", "my-local-model")
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
+        with (
+            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
+            patch("agent.auxiliary_client.OpenAI") as mock_openai,
+        ):
             client, model = _resolve_forced_provider("main")
         assert model == "my-local-model"
 
@@ -461,10 +649,15 @@ class TestResolveForcedProvider:
         monkeypatch.setenv("OPENAI_API_KEY", "local-key")
         monkeypatch.setattr("hermes_cli.config.load_config", lambda: config)
         monkeypatch.setattr("hermes_cli.runtime_provider.load_config", lambda: config)
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client._read_codex_access_token", return_value=None), \
-             patch("agent.auxiliary_client._resolve_api_key_provider", return_value=(None, None)), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
+        with (
+            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
+            patch("agent.auxiliary_client._read_codex_access_token", return_value=None),
+            patch(
+                "agent.auxiliary_client._resolve_api_key_provider",
+                return_value=(None, None),
+            ),
+            patch("agent.auxiliary_client.OpenAI") as mock_openai,
+        ):
             client, model = _resolve_forced_provider("main")
         assert client is not None
         assert model == "my-local-model"
@@ -477,37 +670,65 @@ class TestResolveForcedProvider:
         monkeypatch.setenv("OPENAI_BASE_URL", "http://local:8080/v1")
         monkeypatch.setenv("OPENAI_API_KEY", "local-key")
         monkeypatch.setenv("OPENAI_MODEL", "my-local-model")
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client.OpenAI") as mock_openai:
+        with (
+            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
+            patch("agent.auxiliary_client.OpenAI") as mock_openai,
+        ):
             client, model = _resolve_forced_provider("main")
         # Should use custom endpoint, not OpenRouter
         assert model == "my-local-model"
 
     def test_forced_main_falls_to_codex(self, codex_auth_dir, monkeypatch):
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client.OpenAI"):
+        with (
+            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
+            patch("agent.auxiliary_client.OpenAI"),
+        ):
             client, model = _resolve_forced_provider("main")
         from agent.auxiliary_client import CodexAuxiliaryClient
+
         assert isinstance(client, CodexAuxiliaryClient)
         assert model == "gpt-5.2-codex"
 
     def test_forced_codex(self, codex_auth_dir, monkeypatch):
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client.OpenAI"):
+        with (
+            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
+            patch("agent.auxiliary_client.OpenAI"),
+        ):
             client, model = _resolve_forced_provider("codex")
         from agent.auxiliary_client import CodexAuxiliaryClient
+
         assert isinstance(client, CodexAuxiliaryClient)
         assert model == "gpt-5.2-codex"
 
     def test_forced_codex_no_token(self, monkeypatch):
-        with patch("agent.auxiliary_client._read_codex_access_token", return_value=None):
+        with patch(
+            "agent.auxiliary_client._read_codex_access_token", return_value=None
+        ):
             client, model = _resolve_forced_provider("codex")
         assert client is None
         assert model is None
 
+    def test_forced_copilot(self, monkeypatch):
+        monkeypatch.setattr(
+            "hermes_cli.auth.resolve_github_copilot_runtime_credentials",
+            lambda provider_id="github-copilot": {
+                "api_key": "copilot-key",
+                "base_url": "https://api.githubcopilot.com",
+                "default_headers": {"x-initiator": "user"},
+            },
+        )
+
+        with patch("agent.auxiliary_client.OpenAI") as mock_openai:
+            client, model = _resolve_forced_provider("copilot")
+
+        assert model == "gpt-5-mini"
+        assert mock_openai.call_args.kwargs["default_headers"]["x-initiator"] == "user"
+
     def test_forced_unknown_returns_none(self, monkeypatch):
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client._read_codex_access_token", return_value=None):
+        with (
+            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
+            patch("agent.auxiliary_client._read_codex_access_token", return_value=None),
+        ):
             client, model = _resolve_forced_provider("invalid-provider")
         assert client is None
         assert model is None
@@ -528,8 +749,10 @@ class TestTaskSpecificOverrides:
         """Compression task should check CONTEXT_COMPRESSION_PROVIDER."""
         monkeypatch.setenv("CONTEXT_COMPRESSION_PROVIDER", "nous")
         monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")  # would win in auto
-        with patch("agent.auxiliary_client._read_nous_auth") as mock_nous, \
-             patch("agent.auxiliary_client.OpenAI"):
+        with (
+            patch("agent.auxiliary_client._read_nous_auth") as mock_nous,
+            patch("agent.auxiliary_client.OpenAI"),
+        ):
             mock_nous.return_value = {"access_token": "nous-tok"}
             client, model = get_text_auxiliary_client("compression")
         assert model == "gemini-3-flash"  # forced to Nous, not OpenRouter
@@ -570,8 +793,12 @@ class TestTaskSpecificOverrides:
 class TestAuxiliaryMaxTokensParam:
     def test_codex_fallback_uses_max_tokens(self, monkeypatch):
         """Codex adapter translates max_tokens internally, so we return max_tokens."""
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client._read_codex_access_token", return_value="tok"):
+        with (
+            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
+            patch(
+                "agent.auxiliary_client._read_codex_access_token", return_value="tok"
+            ),
+        ):
             result = auxiliary_max_tokens_param(1024)
         assert result == {"max_tokens": 1024}
 
@@ -581,7 +808,9 @@ class TestAuxiliaryMaxTokensParam:
         assert result == {"max_tokens": 1024}
 
     def test_no_provider_uses_max_tokens(self):
-        with patch("agent.auxiliary_client._read_nous_auth", return_value=None), \
-             patch("agent.auxiliary_client._read_codex_access_token", return_value=None):
+        with (
+            patch("agent.auxiliary_client._read_nous_auth", return_value=None),
+            patch("agent.auxiliary_client._read_codex_access_token", return_value=None),
+        ):
             result = auxiliary_max_tokens_param(1024)
         assert result == {"max_tokens": 1024}

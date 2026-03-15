@@ -36,6 +36,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 import yaml
 
+from hermes_cli import __version__
 from hermes_cli.config import get_hermes_home, get_config_path
 from hermes_constants import OPENROUTER_BASE_URL
 
@@ -63,21 +64,27 @@ DEFAULT_NOUS_INFERENCE_URL = "https://inference-api.nousresearch.com/v1"
 DEFAULT_NOUS_CLIENT_ID = "hermes-cli"
 DEFAULT_NOUS_SCOPE = "inference:mint_agent_key"
 DEFAULT_AGENT_KEY_MIN_TTL_SECONDS = 30 * 60  # 30 minutes
-ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 120       # refresh 2 min before expiry
-DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS = 1     # poll at most every 1s
+ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 120  # refresh 2 min before expiry
+DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS = 1  # poll at most every 1s
 DEFAULT_CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex"
 CODEX_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 CODEX_OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token"
 CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 120
+DEFAULT_GITHUB_COPILOT_BASE_URL = "https://api.githubcopilot.com"
+GITHUB_COPILOT_CLIENT_ID = "Ov23li8tweQw6odWQebz"
+GITHUB_COPILOT_SCOPE = "read:user"
+GITHUB_COPILOT_POLLING_SAFETY_MARGIN_SECONDS = 3
 
 
 # =============================================================================
 # Provider Registry
 # =============================================================================
 
+
 @dataclass
 class ProviderConfig:
     """Describes a known inference provider."""
+
     id: str
     name: str
     auth_type: str  # "oauth_device_code", "oauth_external", or "api_key"
@@ -108,6 +115,19 @@ PROVIDER_REGISTRY: Dict[str, ProviderConfig] = {
         auth_type="oauth_external",
         inference_base_url=DEFAULT_CODEX_BASE_URL,
     ),
+    "github-copilot": ProviderConfig(
+        id="github-copilot",
+        name="GitHub Copilot",
+        auth_type="oauth_device_code",
+        portal_base_url="https://github.com",
+        inference_base_url=DEFAULT_GITHUB_COPILOT_BASE_URL,
+    ),
+    "github-copilot-enterprise": ProviderConfig(
+        id="github-copilot-enterprise",
+        name="GitHub Copilot Enterprise",
+        auth_type="oauth_device_code",
+        inference_base_url="",
+    ),
     "zai": ProviderConfig(
         id="zai",
         name="Z.AI / GLM",
@@ -137,7 +157,11 @@ PROVIDER_REGISTRY: Dict[str, ProviderConfig] = {
         name="Anthropic",
         auth_type="api_key",
         inference_base_url="https://api.anthropic.com",
-        api_key_env_vars=("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"),
+        api_key_env_vars=(
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        ),
     ),
     "minimax-cn": ProviderConfig(
         id="minimax-cn",
@@ -184,10 +208,20 @@ def _resolve_kimi_base_url(api_key: str, default_url: str, env_override: str) ->
 
 ZAI_ENDPOINTS = [
     # (id, base_url, default_model, label)
-    ("global",        "https://api.z.ai/api/paas/v4",        "glm-5",   "Global"),
-    ("cn",            "https://open.bigmodel.cn/api/paas/v4", "glm-5",   "China"),
-    ("coding-global", "https://api.z.ai/api/coding/paas/v4",  "glm-4.7", "Global (Coding Plan)"),
-    ("coding-cn",     "https://open.bigmodel.cn/api/coding/paas/v4", "glm-4.7", "China (Coding Plan)"),
+    ("global", "https://api.z.ai/api/paas/v4", "glm-5", "Global"),
+    ("cn", "https://open.bigmodel.cn/api/paas/v4", "glm-5", "China"),
+    (
+        "coding-global",
+        "https://api.z.ai/api/coding/paas/v4",
+        "glm-4.7",
+        "Global (Coding Plan)",
+    ),
+    (
+        "coding-cn",
+        "https://open.bigmodel.cn/api/coding/paas/v4",
+        "glm-4.7",
+        "China (Coding Plan)",
+    ),
 ]
 
 
@@ -230,6 +264,7 @@ def detect_zai_endpoint(api_key: str, timeout: float = 8.0) -> Optional[Dict[str
 # =============================================================================
 # Error Types
 # =============================================================================
+
 
 class AuthError(RuntimeError):
     """Structured auth error with UX mapping hints."""
@@ -289,19 +324,24 @@ def _oauth_trace_enabled() -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
-def _oauth_trace(event: str, *, sequence_id: Optional[str] = None, **fields: Any) -> None:
+def _oauth_trace(
+    event: str, *, sequence_id: Optional[str] = None, **fields: Any
+) -> None:
     if not _oauth_trace_enabled():
         return
     payload: Dict[str, Any] = {"event": event}
     if sequence_id:
         payload["sequence_id"] = sequence_id
     payload.update(fields)
-    logger.info("oauth_trace %s", json.dumps(payload, sort_keys=True, ensure_ascii=False))
+    logger.info(
+        "oauth_trace %s", json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    )
 
 
 # =============================================================================
 # Auth Store — persistence layer for ~/.hermes/auth.json
 # =============================================================================
+
 
 def _auth_file_path() -> Path:
     return get_hermes_home() / "auth.json"
@@ -312,6 +352,7 @@ def _auth_lock_path() -> Path:
 
 
 _auth_lock_holder = threading.local()
+
 
 @contextmanager
 def _auth_store_lock(timeout_seconds: float = AUTH_LOCK_TIMEOUT_SECONDS):
@@ -390,8 +431,11 @@ def _load_auth_store(auth_file: Optional[Path] = None) -> Dict[str, Any]:
         providers = {}
         if "nous_portal" in systems:
             providers["nous"] = systems["nous_portal"]
-        return {"version": AUTH_STORE_VERSION, "providers": providers,
-                "active_provider": "nous" if providers else None}
+        return {
+            "version": AUTH_STORE_VERSION,
+            "providers": providers,
+            "active_provider": "nous" if providers else None,
+        }
 
     return {"version": AUTH_STORE_VERSION, "providers": {}}
 
@@ -402,7 +446,9 @@ def _save_auth_store(auth_store: Dict[str, Any]) -> Path:
     auth_store["version"] = AUTH_STORE_VERSION
     auth_store["updated_at"] = datetime.now(timezone.utc).isoformat()
     payload = json.dumps(auth_store, indent=2) + "\n"
-    tmp_path = auth_file.with_name(f"{auth_file.name}.tmp.{os.getpid()}.{uuid.uuid4().hex}")
+    tmp_path = auth_file.with_name(
+        f"{auth_file.name}.tmp.{os.getpid()}.{uuid.uuid4().hex}"
+    )
     try:
         with tmp_path.open("w", encoding="utf-8") as handle:
             handle.write(payload)
@@ -432,7 +478,9 @@ def _save_auth_store(auth_store: Dict[str, Any]) -> Path:
     return auth_file
 
 
-def _load_provider_state(auth_store: Dict[str, Any], provider_id: str) -> Optional[Dict[str, Any]]:
+def _load_provider_state(
+    auth_store: Dict[str, Any], provider_id: str
+) -> Optional[Dict[str, Any]]:
     providers = auth_store.get("providers")
     if not isinstance(providers, dict):
         return None
@@ -440,7 +488,9 @@ def _load_provider_state(auth_store: Dict[str, Any], provider_id: str) -> Option
     return dict(state) if isinstance(state, dict) else None
 
 
-def _save_provider_state(auth_store: Dict[str, Any], provider_id: str, state: Dict[str, Any]) -> None:
+def _save_provider_state(
+    auth_store: Dict[str, Any], provider_id: str, state: Dict[str, Any]
+) -> None:
     providers = auth_store.setdefault("providers", {})
     if not isinstance(providers, dict):
         auth_store["providers"] = {}
@@ -500,6 +550,7 @@ def deactivate_provider() -> None:
 # Provider Resolution — picks which provider to use
 # =============================================================================
 
+
 def resolve_provider(
     requested: Optional[str] = None,
     *,
@@ -520,10 +571,17 @@ def resolve_provider(
 
     # Normalize provider aliases
     _PROVIDER_ALIASES = {
-        "glm": "zai", "z-ai": "zai", "z.ai": "zai", "zhipu": "zai",
-        "kimi": "kimi-coding", "moonshot": "kimi-coding",
-        "minimax-china": "minimax-cn", "minimax_cn": "minimax-cn",
-        "claude": "anthropic", "claude-code": "anthropic",
+        "glm": "zai",
+        "z-ai": "zai",
+        "z.ai": "zai",
+        "zhipu": "zai",
+        "kimi": "kimi-coding",
+        "moonshot": "kimi-coding",
+        "minimax-china": "minimax-cn",
+        "minimax_cn": "minimax-cn",
+        "claude": "anthropic",
+        "claude-code": "anthropic",
+        "copilot": "github-copilot",
     }
     normalized = _PROVIDER_ALIASES.get(normalized, normalized)
 
@@ -570,6 +628,7 @@ def resolve_provider(
 # Timestamp / TTL helpers
 # =============================================================================
 
+
 def _parse_iso_timestamp(value: Any) -> Optional[float]:
     if not isinstance(value, str) or not value:
         return None
@@ -609,6 +668,25 @@ def _optional_base_url(value: Any) -> Optional[str]:
     return cleaned if cleaned else None
 
 
+def _normalize_github_domain(value: str) -> str:
+    return value.strip().replace("https://", "").replace("http://", "").rstrip("/")
+
+
+def _github_copilot_base_url(enterprise_url: Optional[str] = None) -> str:
+    if enterprise_url:
+        return f"https://copilot-api.{_normalize_github_domain(enterprise_url)}"
+    return DEFAULT_GITHUB_COPILOT_BASE_URL
+
+
+def _github_copilot_auth_urls(domain: str) -> Dict[str, str]:
+    clean = _normalize_github_domain(domain)
+    return {
+        "device_code_url": f"https://{clean}/login/device/code",
+        "access_token_url": f"https://{clean}/login/oauth/access_token",
+        "login_url": f"https://{clean}/login/device",
+    }
+
+
 def _decode_jwt_claims(token: Any) -> Dict[str, Any]:
     if not isinstance(token, str) or token.count(".") != 2:
         return {}
@@ -634,6 +712,7 @@ def _codex_access_token_is_expiring(access_token: Any, skew_seconds: int) -> boo
 # SSH / remote session detection
 # =============================================================================
 
+
 def _is_remote_session() -> bool:
     """Detect if running in an SSH session where webbrowser.open() won't work."""
     return bool(os.getenv("SSH_CLIENT") or os.getenv("SSH_TTY"))
@@ -647,9 +726,10 @@ def _is_remote_session() -> bool:
 # where one app's refresh invalidates the other's session.
 # =============================================================================
 
+
 def _read_codex_tokens(*, _lock: bool = True) -> Dict[str, Any]:
     """Read Codex OAuth tokens from Hermes auth store (~/.hermes/auth.json).
-    
+
     Returns dict with 'tokens' (access_token, refresh_token) and 'last_refresh'.
     Raises AuthError if no Codex tokens are stored.
     """
@@ -696,7 +776,9 @@ def _read_codex_tokens(*, _lock: bool = True) -> Dict[str, Any]:
     }
 
 
-def _save_codex_tokens(tokens: Dict[str, str], last_refresh: str = None) -> None:
+def _save_codex_tokens(
+    tokens: Dict[str, str], last_refresh: Optional[str] = None
+) -> None:
     """Save Codex OAuth tokens to Hermes auth store (~/.hermes/auth.json)."""
     if last_refresh is None:
         last_refresh = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -710,12 +792,260 @@ def _save_codex_tokens(tokens: Dict[str, str], last_refresh: str = None) -> None
         _save_auth_store(auth_store)
 
 
+def _read_github_copilot_tokens(
+    provider_id: str = "github-copilot",
+    *,
+    _lock: bool = True,
+) -> Dict[str, Any]:
+    """Read GitHub Copilot OAuth tokens from Hermes auth store."""
+    if _lock:
+        with _auth_store_lock():
+            auth_store = _load_auth_store()
+    else:
+        auth_store = _load_auth_store()
+
+    state = _load_provider_state(auth_store, provider_id)
+    if not state:
+        raise AuthError(
+            "No GitHub Copilot credentials stored. Run `hermes model` to authenticate.",
+            provider=provider_id,
+            code="github_copilot_auth_missing",
+            relogin_required=True,
+        )
+
+    tokens = state.get("tokens")
+    if not isinstance(tokens, dict):
+        raise AuthError(
+            "GitHub Copilot auth state is missing tokens. Run `hermes model` to re-authenticate.",
+            provider=provider_id,
+            code="github_copilot_auth_invalid_shape",
+            relogin_required=True,
+        )
+
+    access_token = tokens.get("access_token")
+    refresh_token = tokens.get("refresh_token")
+    if not isinstance(access_token, str) or not access_token.strip():
+        raise AuthError(
+            "GitHub Copilot auth is missing access_token. Run `hermes model` to re-authenticate.",
+            provider=provider_id,
+            code="github_copilot_auth_missing_access_token",
+            relogin_required=True,
+        )
+    if not isinstance(refresh_token, str) or not refresh_token.strip():
+        raise AuthError(
+            "GitHub Copilot auth is missing refresh_token. Run `hermes model` to re-authenticate.",
+            provider=provider_id,
+            code="github_copilot_auth_missing_refresh_token",
+            relogin_required=True,
+        )
+
+    return {
+        "tokens": dict(tokens),
+        "last_refresh": state.get("last_refresh"),
+        "enterprise_url": _optional_base_url(state.get("enterprise_url")),
+        "provider_id": state.get("provider_id") or provider_id,
+    }
+
+
+def _save_github_copilot_tokens(
+    tokens: Dict[str, str],
+    *,
+    provider_id: str = "github-copilot",
+    last_refresh: Optional[str] = None,
+    enterprise_url: Optional[str] = None,
+) -> None:
+    """Save GitHub Copilot OAuth tokens to Hermes auth store."""
+    if last_refresh is None:
+        last_refresh = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+    with _auth_store_lock():
+        auth_store = _load_auth_store()
+        state = _load_provider_state(auth_store, provider_id) or {}
+        state["tokens"] = dict(tokens)
+        state["last_refresh"] = last_refresh
+        state["auth_mode"] = "device_code"
+        state["provider_id"] = provider_id
+        clean_enterprise = _optional_base_url(enterprise_url)
+        if clean_enterprise:
+            state["enterprise_url"] = clean_enterprise
+        else:
+            state.pop("enterprise_url", None)
+        _save_provider_state(auth_store, provider_id, state)
+        _save_auth_store(auth_store)
+
+
+def _refresh_github_copilot_auth_tokens(
+    tokens: Dict[str, str],
+    *,
+    provider_id: str,
+    enterprise_url: Optional[str],
+    timeout_seconds: float,
+) -> Dict[str, str]:
+    refresh_token = tokens.get("refresh_token")
+    if not isinstance(refresh_token, str) or not refresh_token.strip():
+        raise AuthError(
+            "GitHub Copilot auth is missing refresh_token. Run `hermes model` to re-authenticate.",
+            provider=provider_id,
+            code="github_copilot_auth_missing_refresh_token",
+            relogin_required=True,
+        )
+
+    urls = _github_copilot_auth_urls(enterprise_url or "github.com")
+    timeout = httpx.Timeout(max(5.0, float(timeout_seconds)))
+    with httpx.Client(
+        timeout=timeout, headers={"Accept": "application/json"}
+    ) as client:
+        response = client.post(
+            urls["access_token_url"],
+            headers={
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "User-Agent": f"HermesAgent/{__version__}",
+            },
+            json={
+                "client_id": GITHUB_COPILOT_CLIENT_ID,
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+            },
+        )
+
+    if response.status_code != 200:
+        code = "github_copilot_refresh_failed"
+        message = (
+            f"GitHub Copilot token refresh failed with status {response.status_code}."
+        )
+        relogin_required = False
+        try:
+            err = response.json()
+            if isinstance(err, dict):
+                err_code = err.get("error")
+                if isinstance(err_code, str) and err_code.strip():
+                    code = err_code.strip()
+                err_desc = err.get("error_description") or err.get("message")
+                if isinstance(err_desc, str) and err_desc.strip():
+                    message = f"GitHub Copilot token refresh failed: {err_desc.strip()}"
+        except Exception:
+            pass
+        if code in {
+            "invalid_grant",
+            "invalid_token",
+            "invalid_request",
+            "unauthorized_client",
+        }:
+            relogin_required = True
+        raise AuthError(
+            message,
+            provider=provider_id,
+            code=code,
+            relogin_required=relogin_required,
+        )
+
+    try:
+        refresh_payload = response.json()
+    except Exception as exc:
+        raise AuthError(
+            "GitHub Copilot token refresh returned invalid JSON.",
+            provider=provider_id,
+            code="github_copilot_refresh_invalid_json",
+            relogin_required=True,
+        ) from exc
+
+    access_token = refresh_payload.get("access_token")
+    if not isinstance(access_token, str) or not access_token.strip():
+        raise AuthError(
+            "GitHub Copilot token refresh response was missing access_token.",
+            provider=provider_id,
+            code="github_copilot_refresh_missing_access_token",
+            relogin_required=True,
+        )
+
+    updated_tokens = dict(tokens)
+    updated_tokens["access_token"] = access_token.strip()
+    next_refresh = refresh_payload.get("refresh_token")
+    if isinstance(next_refresh, str) and next_refresh.strip():
+        updated_tokens["refresh_token"] = next_refresh.strip()
+
+    _save_github_copilot_tokens(
+        updated_tokens,
+        provider_id=provider_id,
+        last_refresh=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        enterprise_url=enterprise_url,
+    )
+    return updated_tokens
+
+
+def resolve_github_copilot_runtime_credentials(
+    *,
+    provider_id: str = "github-copilot",
+    force_refresh: bool = False,
+    refresh_if_expiring: bool = True,
+    refresh_skew_seconds: int = CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+) -> Dict[str, Any]:
+    """Resolve runtime credentials for GitHub Copilot providers."""
+    data = _read_github_copilot_tokens(provider_id)
+    tokens = dict(data["tokens"])
+    access_token = str(tokens.get("access_token", "") or "").strip()
+    enterprise_url = _optional_base_url(data.get("enterprise_url"))
+    refresh_timeout_seconds = float(
+        os.getenv("HERMES_GITHUB_COPILOT_REFRESH_TIMEOUT_SECONDS", "20")
+    )
+
+    should_refresh = bool(force_refresh)
+    if (not should_refresh) and refresh_if_expiring:
+        should_refresh = _codex_access_token_is_expiring(
+            access_token, refresh_skew_seconds
+        )
+    if should_refresh:
+        with _auth_store_lock(
+            timeout_seconds=max(
+                float(AUTH_LOCK_TIMEOUT_SECONDS), refresh_timeout_seconds + 5.0
+            )
+        ):
+            data = _read_github_copilot_tokens(provider_id, _lock=False)
+            tokens = dict(data["tokens"])
+            access_token = str(tokens.get("access_token", "") or "").strip()
+            enterprise_url = _optional_base_url(data.get("enterprise_url"))
+
+            should_refresh = bool(force_refresh)
+            if (not should_refresh) and refresh_if_expiring:
+                should_refresh = _codex_access_token_is_expiring(
+                    access_token, refresh_skew_seconds
+                )
+
+            if should_refresh:
+                tokens = _refresh_github_copilot_auth_tokens(
+                    tokens,
+                    provider_id=provider_id,
+                    enterprise_url=enterprise_url,
+                    timeout_seconds=refresh_timeout_seconds,
+                )
+                access_token = str(tokens.get("access_token", "") or "").strip()
+
+    base_url = _github_copilot_base_url(enterprise_url)
+    default_headers = {
+        "Openai-Intent": "conversation-edits",
+        "User-Agent": f"HermesAgent/{__version__}",
+        "x-initiator": "user",
+    }
+
+    return {
+        "provider": provider_id,
+        "base_url": base_url,
+        "api_key": access_token,
+        "source": "hermes-auth-store",
+        "last_refresh": data.get("last_refresh"),
+        "auth_mode": "device_code",
+        "default_headers": default_headers,
+        "enterprise_url": enterprise_url,
+    }
+
+
 def _refresh_codex_auth_tokens(
     tokens: Dict[str, str],
     timeout_seconds: float,
 ) -> Dict[str, str]:
     """Refresh Codex access token using the refresh token.
-    
+
     Saves the new tokens to Hermes auth store automatically.
     """
     refresh_token = tokens.get("refresh_token")
@@ -728,7 +1058,9 @@ def _refresh_codex_auth_tokens(
         )
 
     timeout = httpx.Timeout(max(5.0, float(timeout_seconds)))
-    with httpx.Client(timeout=timeout, headers={"Accept": "application/json"}) as client:
+    with httpx.Client(
+        timeout=timeout, headers={"Accept": "application/json"}
+    ) as client:
         response = client.post(
             CODEX_OAUTH_TOKEN_URL,
             headers={"Content-Type": "application/x-www-form-urlencoded"},
@@ -794,7 +1126,7 @@ def _refresh_codex_auth_tokens(
 
 def _import_codex_cli_tokens() -> Optional[Dict[str, str]]:
     """Try to read tokens from ~/.codex/auth.json (Codex CLI shared file).
-    
+
     Returns tokens dict if valid, None otherwise. Does NOT write to the shared file.
     """
     codex_home = os.getenv("CODEX_HOME", "").strip()
@@ -833,7 +1165,9 @@ def resolve_codex_runtime_credentials(
         # Migration: user had Codex as active provider with old storage (~/.codex/).
         cli_tokens = _import_codex_cli_tokens()
         if cli_tokens:
-            logger.info("Migrating Codex credentials from ~/.codex/ to Hermes auth store")
+            logger.info(
+                "Migrating Codex credentials from ~/.codex/ to Hermes auth store"
+            )
             print("⚠️  Migrating Codex credentials to Hermes's own auth store.")
             print("   This avoids conflicts with Codex CLI and VS Code.")
             print("   Run `hermes login` to create a fully independent session.\n")
@@ -843,21 +1177,31 @@ def resolve_codex_runtime_credentials(
             raise
     tokens = dict(data["tokens"])
     access_token = str(tokens.get("access_token", "") or "").strip()
-    refresh_timeout_seconds = float(os.getenv("HERMES_CODEX_REFRESH_TIMEOUT_SECONDS", "20"))
+    refresh_timeout_seconds = float(
+        os.getenv("HERMES_CODEX_REFRESH_TIMEOUT_SECONDS", "20")
+    )
 
     should_refresh = bool(force_refresh)
     if (not should_refresh) and refresh_if_expiring:
-        should_refresh = _codex_access_token_is_expiring(access_token, refresh_skew_seconds)
+        should_refresh = _codex_access_token_is_expiring(
+            access_token, refresh_skew_seconds
+        )
     if should_refresh:
         # Re-read under lock to avoid racing with other Hermes processes
-        with _auth_store_lock(timeout_seconds=max(float(AUTH_LOCK_TIMEOUT_SECONDS), refresh_timeout_seconds + 5.0)):
+        with _auth_store_lock(
+            timeout_seconds=max(
+                float(AUTH_LOCK_TIMEOUT_SECONDS), refresh_timeout_seconds + 5.0
+            )
+        ):
             data = _read_codex_tokens(_lock=False)
             tokens = dict(data["tokens"])
             access_token = str(tokens.get("access_token", "") or "").strip()
 
             should_refresh = bool(force_refresh)
             if (not should_refresh) and refresh_if_expiring:
-                should_refresh = _codex_access_token_is_expiring(access_token, refresh_skew_seconds)
+                should_refresh = _codex_access_token_is_expiring(
+                    access_token, refresh_skew_seconds
+                )
 
             if should_refresh:
                 tokens = _refresh_codex_auth_tokens(tokens, refresh_timeout_seconds)
@@ -878,9 +1222,248 @@ def resolve_codex_runtime_credentials(
     }
 
 
+def _prompt_github_copilot_deployment() -> tuple[str, Optional[str], str]:
+    print("Choose GitHub deployment:")
+    print("  1. GitHub.com")
+    print("  2. GitHub Enterprise")
+    print()
+
+    try:
+        choice = input("Choice [1/2] (default: 1): ").strip()
+    except (KeyboardInterrupt, EOFError):
+        print()
+        raise SystemExit(130)
+
+    if choice in ("", "1"):
+        return "github-copilot", None, "github.com"
+    if choice != "2":
+        raise AuthError(
+            "Invalid GitHub deployment choice.",
+            provider="github-copilot",
+            code="github_copilot_invalid_deployment_choice",
+        )
+
+    try:
+        value = input("GitHub Enterprise URL or domain: ").strip()
+    except (KeyboardInterrupt, EOFError):
+        print()
+        raise SystemExit(130)
+
+    if not value:
+        raise AuthError(
+            "GitHub Enterprise URL or domain is required.",
+            provider="github-copilot-enterprise",
+            code="github_copilot_enterprise_url_missing",
+        )
+
+    domain = _normalize_github_domain(value)
+    if not domain or "/" in domain:
+        raise AuthError(
+            "Please enter a valid GitHub Enterprise URL or domain.",
+            provider="github-copilot-enterprise",
+            code="github_copilot_enterprise_url_invalid",
+        )
+
+    return "github-copilot-enterprise", domain, domain
+
+
+def _github_copilot_device_code_login(
+    *,
+    provider_id: str,
+    auth_domain: str,
+    enterprise_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    import time as _time
+
+    urls = _github_copilot_auth_urls(auth_domain)
+
+    try:
+        with httpx.Client(timeout=httpx.Timeout(15.0)) as client:
+            resp = client.post(
+                urls["device_code_url"],
+                headers={
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                    "User-Agent": f"HermesAgent/{__version__}",
+                },
+                json={
+                    "client_id": GITHUB_COPILOT_CLIENT_ID,
+                    "scope": GITHUB_COPILOT_SCOPE,
+                },
+            )
+    except Exception as exc:
+        raise AuthError(
+            f"Failed to request GitHub Copilot device code: {exc}",
+            provider=provider_id,
+            code="github_copilot_device_code_request_failed",
+        )
+
+    if resp.status_code != 200:
+        raise AuthError(
+            f"GitHub Copilot device code request returned status {resp.status_code}.",
+            provider=provider_id,
+            code="github_copilot_device_code_request_error",
+        )
+
+    device_data = resp.json()
+    verification_uri = str(device_data.get("verification_uri") or urls["login_url"])
+    user_code = str(device_data.get("user_code") or "")
+    device_code = str(device_data.get("device_code") or "")
+    interval = int(device_data.get("interval") or 5)
+
+    if not user_code or not device_code:
+        raise AuthError(
+            "GitHub Copilot device code response missing required fields.",
+            provider=provider_id,
+            code="github_copilot_device_code_incomplete",
+        )
+
+    print("To continue, follow these steps:\n")
+    print("  1. Open this URL in your browser:")
+    print(f"     {verification_uri}\n")
+    print("  2. Enter this code:")
+    print(f"     {user_code}\n")
+    print("Waiting for sign-in... (press Ctrl+C to cancel)")
+
+    max_wait = 15 * 60
+    start = _time.monotonic()
+    tokens = None
+    poll_seconds = max(1, interval)
+
+    try:
+        with httpx.Client(timeout=httpx.Timeout(15.0)) as client:
+            while _time.monotonic() - start < max_wait:
+                _time.sleep(poll_seconds + GITHUB_COPILOT_POLLING_SAFETY_MARGIN_SECONDS)
+                poll_resp = client.post(
+                    urls["access_token_url"],
+                    headers={
+                        "Accept": "application/json",
+                        "Content-Type": "application/json",
+                        "User-Agent": f"HermesAgent/{__version__}",
+                    },
+                    json={
+                        "client_id": GITHUB_COPILOT_CLIENT_ID,
+                        "device_code": device_code,
+                        "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                    },
+                )
+
+                if poll_resp.status_code != 200:
+                    raise AuthError(
+                        f"GitHub Copilot device auth polling returned status {poll_resp.status_code}.",
+                        provider=provider_id,
+                        code="github_copilot_device_code_poll_error",
+                    )
+
+                payload = poll_resp.json()
+                access_token = payload.get("access_token")
+                if isinstance(access_token, str) and access_token.strip():
+                    tokens = {
+                        "access_token": access_token.strip(),
+                        "refresh_token": access_token.strip(),
+                    }
+                    break
+
+                err = payload.get("error")
+                if err == "authorization_pending":
+                    continue
+                if err == "slow_down":
+                    server_interval = payload.get("interval")
+                    if (
+                        isinstance(server_interval, (int, float))
+                        and server_interval > 0
+                    ):
+                        poll_seconds = int(server_interval)
+                    else:
+                        poll_seconds += 5
+                    continue
+                if err:
+                    raise AuthError(
+                        f"GitHub Copilot authorization failed: {err}",
+                        provider=provider_id,
+                        code=str(err),
+                        relogin_required=err
+                        in {"invalid_grant", "expired_token", "access_denied"},
+                    )
+    except KeyboardInterrupt:
+        print("\nLogin cancelled.")
+        raise SystemExit(130)
+
+    if tokens is None:
+        raise AuthError(
+            "GitHub Copilot login timed out after 15 minutes.",
+            provider=provider_id,
+            code="github_copilot_device_code_timeout",
+        )
+
+    return {
+        "tokens": tokens,
+        "base_url": _github_copilot_base_url(enterprise_url),
+        "last_refresh": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "auth_mode": "device_code",
+        "source": "device-code",
+        "enterprise_url": enterprise_url,
+        "provider": provider_id,
+    }
+
+
+def _login_github_copilot(args, pconfig: ProviderConfig) -> None:
+    """GitHub Copilot login via GitHub device code flow."""
+    try:
+        provider_id, enterprise_url, auth_domain = _prompt_github_copilot_deployment()
+    except SystemExit:
+        raise
+
+    try:
+        existing = resolve_github_copilot_runtime_credentials(provider_id=provider_id)
+        print(
+            f"Existing {PROVIDER_REGISTRY[provider_id].name} credentials found in Hermes auth store."
+        )
+        try:
+            reuse = input("Use existing credentials? [Y/n]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            reuse = "y"
+        if reuse in ("", "y", "yes"):
+            config_path = _update_config_for_provider(
+                provider_id, existing.get("base_url", pconfig.inference_base_url)
+            )
+            print()
+            print("Login successful!")
+            print(f"  Config updated: {config_path} (model.provider={provider_id})")
+            return
+    except AuthError:
+        pass
+
+    print()
+    print(f"Signing in to {PROVIDER_REGISTRY[provider_id].name}...")
+    print("(Hermes uses GitHub's device login flow — no API key required)")
+    print()
+
+    creds = _github_copilot_device_code_login(
+        provider_id=provider_id,
+        auth_domain=auth_domain,
+        enterprise_url=enterprise_url,
+    )
+
+    _save_github_copilot_tokens(
+        creds["tokens"],
+        provider_id=provider_id,
+        last_refresh=creds.get("last_refresh"),
+        enterprise_url=enterprise_url,
+    )
+    config_path = _update_config_for_provider(
+        provider_id, creds.get("base_url", pconfig.inference_base_url)
+    )
+    print()
+    print("Login successful!")
+    print("  Auth state: ~/.hermes/auth.json")
+    print(f"  Config updated: {config_path} (model.provider={provider_id})")
+
+
 # =============================================================================
 # TLS verification helper
 # =============================================================================
+
 
 def _resolve_verify(
     *,
@@ -892,7 +1475,8 @@ def _resolve_verify(
     tls_state = tls_state if isinstance(tls_state, dict) else {}
 
     effective_insecure = (
-        bool(insecure) if insecure is not None
+        bool(insecure)
+        if insecure is not None
         else bool(tls_state.get("insecure", False))
     )
     effective_ca = (
@@ -913,6 +1497,7 @@ def _resolve_verify(
 # OAuth Device Code Flow — generic, parameterized by provider
 # =============================================================================
 
+
 def _request_device_code(
     client: httpx.Client,
     portal_base_url: str,
@@ -931,8 +1516,12 @@ def _request_device_code(
     data = response.json()
 
     required_fields = [
-        "device_code", "user_code", "verification_uri",
-        "verification_uri_complete", "expires_in", "interval",
+        "device_code",
+        "user_code",
+        "verification_uri",
+        "verification_uri_complete",
+        "expires_in",
+        "interval",
     ]
     missing = [f for f in required_fields if f not in data]
     if missing:
@@ -983,7 +1572,9 @@ def _poll_for_token(
             time.sleep(current_interval)
             continue
 
-        description = error_payload.get("error_description") or "Unknown authentication error"
+        description = (
+            error_payload.get("error_description") or "Unknown authentication error"
+        )
         raise RuntimeError(f"{error_code}: {description}")
 
     raise TimeoutError("Timed out waiting for device authorization")
@@ -992,6 +1583,7 @@ def _poll_for_token(
 # =============================================================================
 # Nous Portal — token refresh, agent key minting, model discovery
 # =============================================================================
+
 
 def _refresh_access_token(
     *,
@@ -1012,18 +1604,25 @@ def _refresh_access_token(
     if response.status_code == 200:
         payload = response.json()
         if "access_token" not in payload:
-            raise AuthError("Refresh response missing access_token",
-                            provider="nous", code="invalid_token", relogin_required=True)
+            raise AuthError(
+                "Refresh response missing access_token",
+                provider="nous",
+                code="invalid_token",
+                relogin_required=True,
+            )
         return payload
 
     try:
         error_payload = response.json()
     except Exception as exc:
-        raise AuthError("Refresh token exchange failed",
-                        provider="nous", relogin_required=True) from exc
+        raise AuthError(
+            "Refresh token exchange failed", provider="nous", relogin_required=True
+        ) from exc
 
     code = str(error_payload.get("error", "invalid_grant"))
-    description = str(error_payload.get("error_description") or "Refresh token exchange failed")
+    description = str(
+        error_payload.get("error_description") or "Refresh token exchange failed"
+    )
     relogin = code in {"invalid_grant", "invalid_token"}
     raise AuthError(description, provider="nous", code=code, relogin_required=relogin)
 
@@ -1045,18 +1644,22 @@ def _mint_agent_key(
     if response.status_code == 200:
         payload = response.json()
         if "api_key" not in payload:
-            raise AuthError("Mint response missing api_key",
-                            provider="nous", code="server_error")
+            raise AuthError(
+                "Mint response missing api_key", provider="nous", code="server_error"
+            )
         return payload
 
     try:
         error_payload = response.json()
     except Exception as exc:
-        raise AuthError("Agent key mint request failed",
-                        provider="nous", code="server_error") from exc
+        raise AuthError(
+            "Agent key mint request failed", provider="nous", code="server_error"
+        ) from exc
 
     code = str(error_payload.get("error", "server_error"))
-    description = str(error_payload.get("error_description") or "Agent key mint request failed")
+    description = str(
+        error_payload.get("error_description") or "Agent key mint request failed"
+    )
     relogin = code in {"invalid_token", "invalid_grant"}
     raise AuthError(description, provider="nous", code=code, relogin_required=relogin)
 
@@ -1070,7 +1673,9 @@ def fetch_nous_models(
 ) -> List[str]:
     """Fetch available model IDs from the Nous inference API."""
     timeout = httpx.Timeout(timeout_seconds)
-    with httpx.Client(timeout=timeout, headers={"Accept": "application/json"}, verify=verify) as client:
+    with httpx.Client(
+        timeout=timeout, headers={"Accept": "application/json"}, verify=verify
+    ) as client:
         response = client.get(
             f"{inference_base_url.rstrip('/')}/models",
             headers={"Authorization": f"Bearer {api_key}"},
@@ -1080,7 +1685,9 @@ def fetch_nous_models(
         description = f"/models request failed with status {response.status_code}"
         try:
             err = response.json()
-            description = str(err.get("error_description") or err.get("error") or description)
+            description = str(
+                err.get("error_description") or err.get("error") or description
+            )
         except Exception as e:
             logger.debug("Could not parse error response JSON: %s", e)
         raise AuthError(description, provider="nous", code="models_fetch_failed")
@@ -1151,8 +1758,11 @@ def resolve_nous_runtime_credentials(
         state = _load_provider_state(auth_store, "nous")
 
         if not state:
-            raise AuthError("Hermes is not logged into Nous Portal.",
-                            provider="nous", relogin_required=True)
+            raise AuthError(
+                "Hermes is not logged into Nous Portal.",
+                provider="nous",
+                relogin_required=True,
+            )
 
         portal_base_url = (
             _optional_base_url(state.get("portal_base_url"))
@@ -1187,7 +1797,9 @@ def resolve_nous_runtime_credentials(
                 access_token_fp=_token_fingerprint(state.get("access_token")),
             )
 
-        verify = _resolve_verify(insecure=insecure, ca_bundle=ca_bundle, auth_state=state)
+        verify = _resolve_verify(
+            insecure=insecure, ca_bundle=ca_bundle, auth_state=state
+        )
         timeout = httpx.Timeout(timeout_seconds if timeout_seconds else 15.0)
         _oauth_trace(
             "nous_runtime_credentials_start",
@@ -1197,19 +1809,27 @@ def resolve_nous_runtime_credentials(
             refresh_token_fp=_token_fingerprint(state.get("refresh_token")),
         )
 
-        with httpx.Client(timeout=timeout, headers={"Accept": "application/json"}, verify=verify) as client:
+        with httpx.Client(
+            timeout=timeout, headers={"Accept": "application/json"}, verify=verify
+        ) as client:
             access_token = state.get("access_token")
             refresh_token = state.get("refresh_token")
 
             if not isinstance(access_token, str) or not access_token:
-                raise AuthError("No access token found for Nous Portal login.",
-                                provider="nous", relogin_required=True)
+                raise AuthError(
+                    "No access token found for Nous Portal login.",
+                    provider="nous",
+                    relogin_required=True,
+                )
 
             # Step 1: refresh access token if expiring
             if _is_expiring(state.get("expires_at"), ACCESS_TOKEN_REFRESH_SKEW_SECONDS):
                 if not isinstance(refresh_token, str) or not refresh_token:
-                    raise AuthError("Session expired and no refresh token is available.",
-                                    provider="nous", relogin_required=True)
+                    raise AuthError(
+                        "Session expired and no refresh token is available.",
+                        provider="nous",
+                        relogin_required=True,
+                    )
 
                 _oauth_trace(
                     "refresh_start",
@@ -1218,15 +1838,19 @@ def resolve_nous_runtime_credentials(
                     refresh_token_fp=_token_fingerprint(refresh_token),
                 )
                 refreshed = _refresh_access_token(
-                    client=client, portal_base_url=portal_base_url,
-                    client_id=client_id, refresh_token=refresh_token,
+                    client=client,
+                    portal_base_url=portal_base_url,
+                    client_id=client_id,
+                    refresh_token=refresh_token,
                 )
                 now = datetime.now(timezone.utc)
                 access_ttl = _coerce_ttl_seconds(refreshed.get("expires_in"))
                 previous_refresh_token = refresh_token
                 state["access_token"] = refreshed["access_token"]
                 state["refresh_token"] = refreshed.get("refresh_token") or refresh_token
-                state["token_type"] = refreshed.get("token_type") or state.get("token_type") or "Bearer"
+                state["token_type"] = (
+                    refreshed.get("token_type") or state.get("token_type") or "Bearer"
+                )
                 state["scope"] = refreshed.get("scope") or state.get("scope")
                 refreshed_url = _optional_base_url(refreshed.get("inference_base_url"))
                 if refreshed_url:
@@ -1242,7 +1866,9 @@ def resolve_nous_runtime_credentials(
                     "refresh_success",
                     sequence_id=sequence_id,
                     reason="access_expiring",
-                    previous_refresh_token_fp=_token_fingerprint(previous_refresh_token),
+                    previous_refresh_token_fp=_token_fingerprint(
+                        previous_refresh_token
+                    ),
                     new_refresh_token_fp=_token_fingerprint(refresh_token),
                 )
                 # Persist immediately so downstream mint failures cannot drop rotated refresh tokens.
@@ -1263,8 +1889,10 @@ def resolve_nous_runtime_credentials(
                         access_token_fp=_token_fingerprint(access_token),
                     )
                     mint_payload = _mint_agent_key(
-                        client=client, portal_base_url=portal_base_url,
-                        access_token=access_token, min_ttl_seconds=min_key_ttl_seconds,
+                        client=client,
+                        portal_base_url=portal_base_url,
+                        access_token=access_token,
+                        min_ttl_seconds=min_key_ttl_seconds,
                     )
                 except AuthError as exc:
                     _oauth_trace(
@@ -1286,16 +1914,26 @@ def resolve_nous_runtime_credentials(
                             refresh_token_fp=_token_fingerprint(latest_refresh_token),
                         )
                         refreshed = _refresh_access_token(
-                            client=client, portal_base_url=portal_base_url,
-                            client_id=client_id, refresh_token=latest_refresh_token,
+                            client=client,
+                            portal_base_url=portal_base_url,
+                            client_id=client_id,
+                            refresh_token=latest_refresh_token,
                         )
                         now = datetime.now(timezone.utc)
                         access_ttl = _coerce_ttl_seconds(refreshed.get("expires_in"))
                         state["access_token"] = refreshed["access_token"]
-                        state["refresh_token"] = refreshed.get("refresh_token") or latest_refresh_token
-                        state["token_type"] = refreshed.get("token_type") or state.get("token_type") or "Bearer"
+                        state["refresh_token"] = (
+                            refreshed.get("refresh_token") or latest_refresh_token
+                        )
+                        state["token_type"] = (
+                            refreshed.get("token_type")
+                            or state.get("token_type")
+                            or "Bearer"
+                        )
                         state["scope"] = refreshed.get("scope") or state.get("scope")
-                        refreshed_url = _optional_base_url(refreshed.get("inference_base_url"))
+                        refreshed_url = _optional_base_url(
+                            refreshed.get("inference_base_url")
+                        )
                         if refreshed_url:
                             inference_base_url = refreshed_url
                         state["obtained_at"] = now.isoformat()
@@ -1309,15 +1947,19 @@ def resolve_nous_runtime_credentials(
                             "refresh_success",
                             sequence_id=sequence_id,
                             reason="mint_retry_after_invalid_token",
-                            previous_refresh_token_fp=_token_fingerprint(latest_refresh_token),
+                            previous_refresh_token_fp=_token_fingerprint(
+                                latest_refresh_token
+                            ),
                             new_refresh_token_fp=_token_fingerprint(refresh_token),
                         )
                         # Persist retry refresh immediately for crash safety and cross-process visibility.
                         _persist_state("post_refresh_mint_retry")
 
                         mint_payload = _mint_agent_key(
-                            client=client, portal_base_url=portal_base_url,
-                            access_token=access_token, min_ttl_seconds=min_key_ttl_seconds,
+                            client=client,
+                            portal_base_url=portal_base_url,
+                            access_token=access_token,
+                            min_ttl_seconds=min_key_ttl_seconds,
                         )
                     else:
                         raise
@@ -1352,8 +1994,11 @@ def resolve_nous_runtime_credentials(
 
     api_key = state.get("agent_key")
     if not isinstance(api_key, str) or not api_key:
-        raise AuthError("Failed to resolve a Nous inference API key",
-                        provider="nous", code="server_error")
+        raise AuthError(
+            "Failed to resolve a Nous inference API key",
+            provider="nous",
+            code="server_error",
+        )
 
     expires_at = state.get("agent_key_expires_at")
     expires_epoch = _parse_iso_timestamp(expires_at)
@@ -1377,6 +2022,7 @@ def resolve_nous_runtime_credentials(
 # =============================================================================
 # Status helpers
 # =============================================================================
+
 
 def get_nous_auth_status() -> Dict[str, Any]:
     """Status snapshot for `hermes status` output."""
@@ -1416,6 +2062,31 @@ def get_codex_auth_status() -> Dict[str, Any]:
             "logged_in": False,
             "auth_store": str(_auth_file_path()),
             "error": str(exc),
+        }
+
+
+def get_github_copilot_auth_status(
+    provider_id: str = "github-copilot",
+) -> Dict[str, Any]:
+    """Status snapshot for GitHub Copilot auth."""
+    try:
+        creds = resolve_github_copilot_runtime_credentials(provider_id=provider_id)
+        return {
+            "logged_in": True,
+            "auth_store": str(_auth_file_path()),
+            "last_refresh": creds.get("last_refresh"),
+            "auth_mode": creds.get("auth_mode"),
+            "source": creds.get("source"),
+            "base_url": creds.get("base_url"),
+            "enterprise_url": creds.get("enterprise_url"),
+            "provider": provider_id,
+        }
+    except AuthError as exc:
+        return {
+            "logged_in": False,
+            "auth_store": str(_auth_file_path()),
+            "error": str(exc),
+            "provider": provider_id,
         }
 
 
@@ -1462,7 +2133,11 @@ def get_auth_status(provider_id: Optional[str] = None) -> Dict[str, Any]:
         return get_nous_auth_status()
     if target == "openai-codex":
         return get_codex_auth_status()
+    if target in {"github-copilot", "github-copilot-enterprise"}:
+        return get_github_copilot_auth_status(str(target))
     # API-key providers
+    if not isinstance(target, str):
+        return {"logged_in": False}
     pconfig = PROVIDER_REGISTRY.get(target)
     if pconfig and pconfig.auth_type == "api_key":
         return get_api_key_provider_status(target)
@@ -1514,6 +2189,7 @@ def resolve_api_key_provider_credentials(provider_id: str) -> Dict[str, Any]:
 # External credential detection
 # =============================================================================
 
+
 def detect_external_credentials() -> List[Dict[str, Any]]:
     """Scan for credentials from other CLI tools that Hermes can reuse.
 
@@ -1528,18 +2204,39 @@ def detect_external_credentials() -> List[Dict[str, Any]]:
     cli_tokens = _import_codex_cli_tokens()
     if cli_tokens:
         codex_path = Path.home() / ".codex" / "auth.json"
-        found.append({
-            "provider": "openai-codex",
-            "path": str(codex_path),
-            "label": f"Codex CLI credentials found ({codex_path}) — run `hermes login` to create a separate session",
-        })
+        found.append(
+            {
+                "provider": "openai-codex",
+                "path": str(codex_path),
+                "label": f"Codex CLI credentials found ({codex_path}) — run `hermes login` to create a separate session",
+            }
+        )
 
     return found
+
+
+def _login_provider(args, provider_id: str) -> None:
+    pconfig = PROVIDER_REGISTRY[provider_id]
+    if provider_id == "nous":
+        _login_nous(args, pconfig)
+        return
+    if provider_id == "openai-codex":
+        _login_openai_codex(args, pconfig)
+        return
+    if provider_id in {"github-copilot", "github-copilot-enterprise"}:
+        _login_github_copilot(args, pconfig)
+        return
+    raise AuthError(
+        f"Unsupported login provider: {provider_id}",
+        provider=provider_id,
+        code="invalid_provider",
+    )
 
 
 # =============================================================================
 # CLI Commands — login / logout
 # =============================================================================
+
 
 def _update_config_for_provider(
     provider_id: str,
@@ -1626,7 +2323,9 @@ def _reset_config_provider() -> Path:
     return config_path
 
 
-def _prompt_model_selection(model_ids: List[str], current_model: str = "") -> Optional[str]:
+def _prompt_model_selection(
+    model_ids: List[str], current_model: str = ""
+) -> Optional[str]:
     """Interactive model selection. Puts current_model first with a marker. Returns chosen model ID or None."""
     # Reorder: current model first, then the rest (deduplicated)
     ordered = []
@@ -1648,6 +2347,7 @@ def _prompt_model_selection(model_ids: List[str], current_model: str = "") -> Op
     # Try arrow-key menu first, fall back to number input
     try:
         from simple_term_menu import TerminalMenu
+
         choices = [f"  {_label(mid)}" for mid in ordered]
         choices.append("  Enter custom model name")
         choices.append("  Skip (keep current)")
@@ -1721,11 +2421,19 @@ def _save_model_choice(model_id: str) -> None:
 
 
 def login_command(args) -> None:
-    """Deprecated: use 'hermes model' or 'hermes setup' instead."""
-    print("The 'hermes login' command has been removed.")
-    print("Use 'hermes model' to select a provider and model,")
-    print("or 'hermes setup' for full interactive setup.")
-    raise SystemExit(0)
+    """Authenticate with a supported OAuth provider."""
+    provider_id = getattr(args, "provider", None) or "nous"
+    if provider_id not in PROVIDER_REGISTRY:
+        print(f"Unknown provider: {provider_id}")
+        raise SystemExit(1)
+
+    try:
+        _login_provider(args, provider_id)
+    except SystemExit:
+        raise
+    except AuthError as exc:
+        print(format_auth_error(exc))
+        raise SystemExit(1)
 
 
 def _login_openai_codex(args, pconfig: ProviderConfig) -> None:
@@ -1740,7 +2448,9 @@ def _login_openai_codex(args, pconfig: ProviderConfig) -> None:
         except (EOFError, KeyboardInterrupt):
             reuse = "y"
         if reuse in ("", "y", "yes"):
-            config_path = _update_config_for_provider("openai-codex", existing.get("base_url", DEFAULT_CODEX_BASE_URL))
+            config_path = _update_config_for_provider(
+                "openai-codex", existing.get("base_url", DEFAULT_CODEX_BASE_URL)
+            )
             print()
             print("Login successful!")
             print(f"  Config updated: {config_path} (model.provider=openai-codex)")
@@ -1752,14 +2462,25 @@ def _login_openai_codex(args, pconfig: ProviderConfig) -> None:
     cli_tokens = _import_codex_cli_tokens()
     if cli_tokens:
         print("Found existing Codex CLI credentials at ~/.codex/auth.json")
-        print("Hermes will create its own session to avoid conflicts with Codex CLI / VS Code.")
+        print(
+            "Hermes will create its own session to avoid conflicts with Codex CLI / VS Code."
+        )
         try:
-            do_import = input("Import these credentials? (a separate login is recommended) [y/N]: ").strip().lower()
+            do_import = (
+                input(
+                    "Import these credentials? (a separate login is recommended) [y/N]: "
+                )
+                .strip()
+                .lower()
+            )
         except (EOFError, KeyboardInterrupt):
             do_import = "n"
         if do_import in ("y", "yes"):
             _save_codex_tokens(cli_tokens)
-            base_url = os.getenv("HERMES_CODEX_BASE_URL", "").strip().rstrip("/") or DEFAULT_CODEX_BASE_URL
+            base_url = (
+                os.getenv("HERMES_CODEX_BASE_URL", "").strip().rstrip("/")
+                or DEFAULT_CODEX_BASE_URL
+            )
             config_path = _update_config_for_provider("openai-codex", base_url)
             print()
             print("Credentials imported. Note: if Codex CLI refreshes its token,")
@@ -1776,8 +2497,10 @@ def _login_openai_codex(args, pconfig: ProviderConfig) -> None:
     creds = _codex_device_code_login()
 
     # Save tokens to Hermes auth store
-    _save_codex_tokens(creds["tokens"], creds.get("last_refresh"))
-    config_path = _update_config_for_provider("openai-codex", creds.get("base_url", DEFAULT_CODEX_BASE_URL))
+    _save_codex_tokens(creds["tokens"], creds.get("last_refresh") or None)
+    config_path = _update_config_for_provider(
+        "openai-codex", creds.get("base_url", DEFAULT_CODEX_BASE_URL)
+    )
     print()
     print("Login successful!")
     print(f"  Auth state: ~/.hermes/auth.json")
@@ -1802,13 +2525,15 @@ def _codex_device_code_login() -> Dict[str, Any]:
     except Exception as exc:
         raise AuthError(
             f"Failed to request device code: {exc}",
-            provider="openai-codex", code="device_code_request_failed",
+            provider="openai-codex",
+            code="device_code_request_failed",
         )
 
     if resp.status_code != 200:
         raise AuthError(
             f"Device code request returned status {resp.status_code}.",
-            provider="openai-codex", code="device_code_request_error",
+            provider="openai-codex",
+            code="device_code_request_error",
         )
 
     device_data = resp.json()
@@ -1819,7 +2544,8 @@ def _codex_device_code_login() -> Dict[str, Any]:
     if not user_code or not device_auth_id:
         raise AuthError(
             "Device code response missing required fields.",
-            provider="openai-codex", code="device_code_incomplete",
+            provider="openai-codex",
+            code="device_code_incomplete",
         )
 
     # Step 2: Show user the code
@@ -1853,7 +2579,8 @@ def _codex_device_code_login() -> Dict[str, Any]:
                 else:
                     raise AuthError(
                         f"Device auth polling returned status {poll_resp.status_code}.",
-                        provider="openai-codex", code="device_code_poll_error",
+                        provider="openai-codex",
+                        code="device_code_poll_error",
                     )
     except KeyboardInterrupt:
         print("\nLogin cancelled.")
@@ -1862,7 +2589,8 @@ def _codex_device_code_login() -> Dict[str, Any]:
     if code_resp is None:
         raise AuthError(
             "Login timed out after 15 minutes.",
-            provider="openai-codex", code="device_code_timeout",
+            provider="openai-codex",
+            code="device_code_timeout",
         )
 
     # Step 4: Exchange authorization code for tokens
@@ -1873,7 +2601,8 @@ def _codex_device_code_login() -> Dict[str, Any]:
     if not authorization_code or not code_verifier:
         raise AuthError(
             "Device auth response missing authorization_code or code_verifier.",
-            provider="openai-codex", code="device_code_incomplete_exchange",
+            provider="openai-codex",
+            code="device_code_incomplete_exchange",
         )
 
     try:
@@ -1892,13 +2621,15 @@ def _codex_device_code_login() -> Dict[str, Any]:
     except Exception as exc:
         raise AuthError(
             f"Token exchange failed: {exc}",
-            provider="openai-codex", code="token_exchange_failed",
+            provider="openai-codex",
+            code="token_exchange_failed",
         )
 
     if token_resp.status_code != 200:
         raise AuthError(
             f"Token exchange returned status {token_resp.status_code}.",
-            provider="openai-codex", code="token_exchange_error",
+            provider="openai-codex",
+            code="token_exchange_error",
         )
 
     tokens = token_resp.json()
@@ -1908,7 +2639,8 @@ def _codex_device_code_login() -> Dict[str, Any]:
     if not access_token:
         raise AuthError(
             "Token exchange did not return an access_token.",
-            provider="openai-codex", code="token_exchange_no_access_token",
+            provider="openai-codex",
+            code="token_exchange_no_access_token",
         )
 
     # Return tokens for the caller to persist (no longer writes to ~/.codex/)
@@ -1968,10 +2700,14 @@ def _login_nous(args, pconfig: ProviderConfig) -> None:
         print(f"TLS verification: custom CA bundle ({ca_bundle})")
 
     try:
-        with httpx.Client(timeout=timeout, headers={"Accept": "application/json"}, verify=verify) as client:
+        with httpx.Client(
+            timeout=timeout, headers={"Accept": "application/json"}, verify=verify
+        ) as client:
             device_data = _request_device_code(
-                client=client, portal_base_url=portal_base_url,
-                client_id=client_id, scope=scope,
+                client=client,
+                portal_base_url=portal_base_url,
+                client_id=client_id,
+                scope=scope,
             )
 
             verification_url = str(device_data["verification_uri_complete"])
@@ -1991,13 +2727,18 @@ def _login_nous(args, pconfig: ProviderConfig) -> None:
                 else:
                     print("  Could not open browser automatically — use the URL above.")
 
-            effective_interval = max(1, min(interval, DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS))
+            effective_interval = max(
+                1, min(interval, DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS)
+            )
             print(f"Waiting for approval (polling every {effective_interval}s)...")
 
             token_data = _poll_for_token(
-                client=client, portal_base_url=portal_base_url,
-                client_id=client_id, device_code=str(device_data["device_code"]),
-                expires_in=expires_in, poll_interval=interval,
+                client=client,
+                portal_base_url=portal_base_url,
+                client_id=client_id,
+                device_code=str(device_data["device_code"]),
+                expires_in=expires_in,
+                poll_interval=interval,
             )
 
         # Process token response
@@ -2020,7 +2761,9 @@ def _login_nous(args, pconfig: ProviderConfig) -> None:
             "access_token": token_data["access_token"],
             "refresh_token": token_data.get("refresh_token"),
             "obtained_at": now.isoformat(),
-            "expires_at": datetime.fromtimestamp(expires_at, tz=timezone.utc).isoformat(),
+            "expires_at": datetime.fromtimestamp(
+                expires_at, tz=timezone.utc
+            ).isoformat(),
             "expires_in": token_expires_in,
             "tls": {
                 "insecure": verify is False,
@@ -2051,13 +2794,17 @@ def _login_nous(args, pconfig: ProviderConfig) -> None:
             runtime_creds = resolve_nous_runtime_credentials(
                 min_key_ttl_seconds=5 * 60,
                 timeout_seconds=timeout_seconds,
-                insecure=insecure, ca_bundle=ca_bundle,
+                insecure=insecure,
+                ca_bundle=ca_bundle,
             )
             runtime_key = runtime_creds.get("api_key")
             runtime_base_url = runtime_creds.get("base_url") or inference_base_url
             if not isinstance(runtime_key, str) or not runtime_key:
-                raise AuthError("No runtime API key available to fetch models",
-                                provider="nous", code="invalid_token")
+                raise AuthError(
+                    "No runtime API key available to fetch models",
+                    provider="nous",
+                    code="invalid_token",
+                )
 
             model_ids = fetch_nous_models(
                 inference_base_url=runtime_base_url,
@@ -2077,7 +2824,9 @@ def _login_nous(args, pconfig: ProviderConfig) -> None:
         except Exception as exc:
             message = format_auth_error(exc) if isinstance(exc, AuthError) else str(exc)
             print()
-            print(f"Login succeeded, but could not fetch available models. Reason: {message}")
+            print(
+                f"Login succeeded, but could not fetch available models. Reason: {message}"
+            )
 
     except KeyboardInterrupt:
         print("\nLogin cancelled.")
@@ -2102,7 +2851,9 @@ def logout_command(args) -> None:
         print("No provider is currently logged in.")
         return
 
-    provider_name = PROVIDER_REGISTRY[target].name if target in PROVIDER_REGISTRY else target
+    provider_name = (
+        PROVIDER_REGISTRY[target].name if target in PROVIDER_REGISTRY else target
+    )
 
     if clear_provider_auth(target):
         _reset_config_provider()

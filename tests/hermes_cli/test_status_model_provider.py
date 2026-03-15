@@ -6,7 +6,9 @@ from types import SimpleNamespace
 def _patch_common_status_deps(monkeypatch, status_mod, tmp_path, *, openai_base_url=""):
     import hermes_cli.auth as auth_mod
 
-    monkeypatch.setattr(status_mod, "get_env_path", lambda: tmp_path / ".env", raising=False)
+    monkeypatch.setattr(
+        status_mod, "get_env_path", lambda: tmp_path / ".env", raising=False
+    )
     monkeypatch.setattr(status_mod, "get_hermes_home", lambda: tmp_path, raising=False)
 
     def _get_env_value(name: str):
@@ -18,25 +20,47 @@ def _patch_common_status_deps(monkeypatch, status_mod, tmp_path, *, openai_base_
     monkeypatch.setattr(auth_mod, "get_nous_auth_status", lambda: {}, raising=False)
     monkeypatch.setattr(auth_mod, "get_codex_auth_status", lambda: {}, raising=False)
     monkeypatch.setattr(
+        auth_mod,
+        "get_github_copilot_auth_status",
+        lambda provider_id="github-copilot": {},
+        raising=False,
+    )
+    monkeypatch.setattr(
         status_mod.subprocess,
         "run",
         lambda *args, **kwargs: SimpleNamespace(stdout="inactive\n", returncode=3),
     )
 
 
-def test_show_status_displays_configured_dict_model_and_provider_label(monkeypatch, capsys, tmp_path):
+def test_show_status_displays_configured_dict_model_and_provider_label(
+    monkeypatch, capsys, tmp_path
+):
     from hermes_cli import status as status_mod
 
     _patch_common_status_deps(monkeypatch, status_mod, tmp_path)
     monkeypatch.setattr(
         status_mod,
         "load_config",
-        lambda: {"model": {"default": "anthropic/claude-sonnet-4", "provider": "anthropic"}},
+        lambda: {
+            "model": {"default": "anthropic/claude-sonnet-4", "provider": "anthropic"}
+        },
         raising=False,
     )
-    monkeypatch.setattr(status_mod, "resolve_requested_provider", lambda requested=None: "anthropic", raising=False)
-    monkeypatch.setattr(status_mod, "resolve_provider", lambda requested=None, **kwargs: "anthropic", raising=False)
-    monkeypatch.setattr(status_mod, "provider_label", lambda provider: "Anthropic", raising=False)
+    monkeypatch.setattr(
+        status_mod,
+        "resolve_requested_provider",
+        lambda requested=None: "anthropic",
+        raising=False,
+    )
+    monkeypatch.setattr(
+        status_mod,
+        "resolve_provider",
+        lambda requested=None, **kwargs: "anthropic",
+        raising=False,
+    )
+    monkeypatch.setattr(
+        status_mod, "provider_label", lambda provider: "Anthropic", raising=False
+    )
 
     status_mod.show_status(SimpleNamespace(all=False, deep=False))
 
@@ -45,17 +69,86 @@ def test_show_status_displays_configured_dict_model_and_provider_label(monkeypat
     assert "Provider:     Anthropic" in out
 
 
-def test_show_status_displays_legacy_string_model_and_custom_endpoint(monkeypatch, capsys, tmp_path):
+def test_show_status_displays_legacy_string_model_and_custom_endpoint(
+    monkeypatch, capsys, tmp_path
+):
     from hermes_cli import status as status_mod
 
-    _patch_common_status_deps(monkeypatch, status_mod, tmp_path, openai_base_url="http://localhost:8080/v1")
-    monkeypatch.setattr(status_mod, "load_config", lambda: {"model": "qwen3:latest"}, raising=False)
-    monkeypatch.setattr(status_mod, "resolve_requested_provider", lambda requested=None: "auto", raising=False)
-    monkeypatch.setattr(status_mod, "resolve_provider", lambda requested=None, **kwargs: "openrouter", raising=False)
-    monkeypatch.setattr(status_mod, "provider_label", lambda provider: "Custom endpoint" if provider == "custom" else provider, raising=False)
+    _patch_common_status_deps(
+        monkeypatch, status_mod, tmp_path, openai_base_url="http://localhost:8080/v1"
+    )
+    monkeypatch.setattr(
+        status_mod, "load_config", lambda: {"model": "qwen3:latest"}, raising=False
+    )
+    monkeypatch.setattr(
+        status_mod,
+        "resolve_requested_provider",
+        lambda requested=None: "auto",
+        raising=False,
+    )
+    monkeypatch.setattr(
+        status_mod,
+        "resolve_provider",
+        lambda requested=None, **kwargs: "openrouter",
+        raising=False,
+    )
+    monkeypatch.setattr(
+        status_mod,
+        "provider_label",
+        lambda provider: "Custom endpoint" if provider == "custom" else provider,
+        raising=False,
+    )
 
     status_mod.show_status(SimpleNamespace(all=False, deep=False))
 
     out = capsys.readouterr().out
     assert "Model:        qwen3:latest" in out
     assert "Provider:     Custom endpoint" in out
+
+
+def test_show_status_displays_github_copilot_auth(monkeypatch, capsys, tmp_path):
+    from hermes_cli import status as status_mod
+
+    _patch_common_status_deps(monkeypatch, status_mod, tmp_path)
+    monkeypatch.setattr(
+        status_mod,
+        "load_config",
+        lambda: {"model": {"default": "gpt-5", "provider": "github-copilot"}},
+        raising=False,
+    )
+    monkeypatch.setattr(
+        status_mod,
+        "resolve_requested_provider",
+        lambda requested=None: "github-copilot",
+        raising=False,
+    )
+    monkeypatch.setattr(
+        status_mod,
+        "resolve_provider",
+        lambda requested=None, **kwargs: "github-copilot",
+        raising=False,
+    )
+    monkeypatch.setattr(
+        status_mod, "provider_label", lambda provider: "GitHub Copilot", raising=False
+    )
+
+    import hermes_cli.auth as auth_mod
+
+    monkeypatch.setattr(
+        auth_mod,
+        "get_github_copilot_auth_status",
+        lambda provider_id="github-copilot": {
+            "logged_in": provider_id == "github-copilot",
+            "base_url": "https://api.githubcopilot.com",
+        }
+        if provider_id == "github-copilot"
+        else {"logged_in": False},
+        raising=False,
+    )
+
+    status_mod.show_status(SimpleNamespace(all=False, deep=False))
+
+    out = capsys.readouterr().out
+    assert "Provider:     GitHub Copilot" in out
+    assert "GitHub Copilot" in out
+    assert "https://api.githubcopilot.com" in out

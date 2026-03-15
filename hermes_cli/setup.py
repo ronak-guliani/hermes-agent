@@ -62,7 +62,9 @@ _DEFAULT_PROVIDER_MODELS = {
 }
 
 
-def _setup_provider_model_selection(config, provider_id, current_model, prompt_choice, prompt_fn):
+def _setup_provider_model_selection(
+    config, provider_id, current_model, prompt_choice, prompt_fn
+):
     """Model selection for API-key providers with live /models detection.
 
     Tries the provider's /models endpoint first.  Falls back to a
@@ -82,7 +84,9 @@ def _setup_provider_model_selection(config, provider_id, current_model, prompt_c
         if api_key:
             break
     base_url_env = pconfig.base_url_env_var or ""
-    base_url = (get_env_value(base_url_env) if base_url_env else "") or pconfig.inference_base_url
+    base_url = (
+        get_env_value(base_url_env) if base_url_env else ""
+    ) or pconfig.inference_base_url
 
     # Try live /models endpoint
     live_models = fetch_api_models(api_key, base_url)
@@ -95,7 +99,7 @@ def _setup_provider_model_selection(config, provider_id, current_model, prompt_c
         if provider_models:
             print_warning(
                 f"Could not auto-detect models from {pconfig.name} API — showing defaults.\n"
-                f"    Use \"Custom model\" if the model you expect isn't listed."
+                f'    Use "Custom model" if the model you expect isn\'t listed.'
             )
 
     model_choices = list(provider_models)
@@ -117,7 +121,7 @@ def _setup_provider_model_selection(config, provider_id, current_model, prompt_c
         # on direct-API providers and would silently break the gateway.
         if "/" in (current_model or "") and provider_models:
             print_warning(
-                f"Current model \"{current_model}\" looks like an OpenRouter model "
+                f'Current model "{current_model}" looks like an OpenRouter model '
                 f"and won't work with {pconfig.name}. "
                 f"Switching to {provider_models[0]}."
             )
@@ -471,7 +475,9 @@ def _print_setup_summary(config: dict, hermes_home):
     if _vision_backends:
         tool_status.append(("Vision (image analysis)", True, None))
     else:
-        tool_status.append(("Vision (image analysis)", False, "run 'hermes setup' to configure"))
+        tool_status.append(
+            ("Vision (image analysis)", False, "run 'hermes setup' to configure")
+        )
 
     # Mixture of Agents — requires OpenRouter specifically (calls multiple models)
     if get_env_value("OPENROUTER_API_KEY"):
@@ -694,9 +700,13 @@ def setup_model_provider(config: dict):
         resolve_nous_runtime_credentials,
         _update_config_for_provider,
         _login_openai_codex,
+        _login_github_copilot,
         get_codex_auth_status,
+        get_github_copilot_auth_status,
+        resolve_github_copilot_runtime_credentials,
         resolve_codex_runtime_credentials,
         DEFAULT_CODEX_BASE_URL,
+        DEFAULT_GITHUB_COPILOT_BASE_URL,
         detect_external_credentials,
     )
 
@@ -709,7 +719,9 @@ def setup_model_provider(config: dict):
     existing_custom = get_env_value("OPENAI_BASE_URL")
 
     model_cfg = config.get("model") if isinstance(config.get("model"), dict) else {}
-    current_config_provider = str(model_cfg.get("provider") or "").strip().lower() or None
+    current_config_provider = (
+        str(model_cfg.get("provider") or "").strip().lower() or None
+    )
     if current_config_provider == "auto":
         current_config_provider = None
     current_config_base_url = str(model_cfg.get("base_url") or "").strip()
@@ -754,6 +766,7 @@ def setup_model_provider(config: dict):
     provider_choices = [
         "Login with Nous Portal (Nous Research subscription — OAuth)",
         "Login with OpenAI Codex",
+        "Login with GitHub Copilot",
         "OpenRouter API key (100+ models, pay-per-use)",
         "Custom OpenAI-compatible endpoint (self-hosted / VLLM / etc.)",
         "Z.AI / GLM (Zhipu AI models)",
@@ -856,7 +869,78 @@ def setup_model_provider(config: dict):
             print_info("You can try again later with: hermes model")
             selected_provider = None
 
-    elif provider_idx == 2:  # OpenRouter
+    elif provider_idx == 2:  # GitHub Copilot
+        selected_provider = "github-copilot"
+        print()
+        print_header("GitHub Copilot Login")
+        print_info("This opens GitHub device login and asks you to enter a code.")
+        print_info("No API key is required.")
+        print()
+
+        try:
+            import argparse
+
+            mock_args = argparse.Namespace(provider="github-copilot")
+            _login_github_copilot(mock_args, PROVIDER_REGISTRY["github-copilot"])
+
+            copilot_status = get_github_copilot_auth_status("github-copilot")
+            enterprise_status = get_github_copilot_auth_status(
+                "github-copilot-enterprise"
+            )
+            effective_provider = (
+                "github-copilot-enterprise"
+                if enterprise_status.get("logged_in")
+                else "github-copilot"
+            )
+            selected_provider = effective_provider
+
+            try:
+                creds = resolve_github_copilot_runtime_credentials(
+                    provider_id=effective_provider
+                )
+                live_models = fetch_api_models(
+                    creds.get("api_key", ""),
+                    creds.get("base_url", ""),
+                    headers=creds.get("default_headers"),
+                )
+                copilot_models = (
+                    live_models
+                    if live_models
+                    else provider_model_ids(effective_provider)
+                )
+            except Exception:
+                copilot_models = provider_model_ids(effective_provider)
+
+            if not copilot_models:
+                copilot_models = ["gpt-5-mini", "claude-haiku-4.5", "gpt-5"]
+
+            keep_label = f"Keep current ({current_model})"
+            model_choices = list(copilot_models) + ["Custom model", keep_label]
+            keep_idx = len(model_choices) - 1
+            model_idx = prompt_choice("Select default model:", model_choices, keep_idx)
+            if model_idx < len(copilot_models):
+                _set_default_model(config, copilot_models[model_idx])
+            elif model_idx == len(copilot_models):
+                custom = prompt("Enter model name")
+                if custom:
+                    _set_default_model(config, custom)
+
+            base_url = creds.get("base_url", DEFAULT_GITHUB_COPILOT_BASE_URL)
+            _update_config_for_provider(effective_provider, base_url)
+            _set_model_provider(config, effective_provider, base_url)
+            if existing_custom:
+                save_env_value("OPENAI_BASE_URL", "")
+                save_env_value("OPENAI_API_KEY", "")
+        except SystemExit:
+            print_warning("GitHub Copilot login was cancelled or failed.")
+            print_info("You can try again later with: hermes model")
+            selected_provider = None
+        except Exception as e:
+            print_error(f"Login failed: {e}")
+            print_info("You can try again later with: hermes model")
+            selected_provider = None
+
+    elif provider_idx == 3:  # OpenRouter
         selected_provider = "openrouter"
         print()
         print_header("OpenRouter API Key")
@@ -911,7 +995,7 @@ def setup_model_provider(config: dict):
         except Exception as e:
             logger.debug("Could not save provider to config.yaml: %s", e)
 
-    elif provider_idx == 3:  # Custom endpoint
+    elif provider_idx == 4:  # Custom endpoint
         selected_provider = "custom"
         print()
         print_header("Custom OpenAI-Compatible Endpoint")
@@ -980,7 +1064,7 @@ def setup_model_provider(config: dict):
 
         print_success("Custom endpoint configured")
 
-    elif provider_idx == 4:  # Z.AI / GLM
+    elif provider_idx == 5:  # Z.AI / GLM
         selected_provider = "zai"
         print()
         print_header("Z.AI / GLM API Key")
@@ -1041,7 +1125,7 @@ def setup_model_provider(config: dict):
         _update_config_for_provider("zai", zai_base_url, default_model="glm-5")
         _set_model_provider(config, "zai", zai_base_url)
 
-    elif provider_idx == 5:  # Kimi / Moonshot
+    elif provider_idx == 6:  # Kimi / Moonshot
         selected_provider = "kimi-coding"
         print()
         print_header("Kimi / Moonshot API Key")
@@ -1071,10 +1155,12 @@ def setup_model_provider(config: dict):
         if existing_custom:
             save_env_value("OPENAI_BASE_URL", "")
             save_env_value("OPENAI_API_KEY", "")
-        _update_config_for_provider("kimi-coding", pconfig.inference_base_url, default_model="kimi-k2.5")
+        _update_config_for_provider(
+            "kimi-coding", pconfig.inference_base_url, default_model="kimi-k2.5"
+        )
         _set_model_provider(config, "kimi-coding", pconfig.inference_base_url)
 
-    elif provider_idx == 6:  # MiniMax
+    elif provider_idx == 7:  # MiniMax
         selected_provider = "minimax"
         print()
         print_header("MiniMax API Key")
@@ -1104,10 +1190,12 @@ def setup_model_provider(config: dict):
         if existing_custom:
             save_env_value("OPENAI_BASE_URL", "")
             save_env_value("OPENAI_API_KEY", "")
-        _update_config_for_provider("minimax", pconfig.inference_base_url, default_model="MiniMax-M2.5")
+        _update_config_for_provider(
+            "minimax", pconfig.inference_base_url, default_model="MiniMax-M2.5"
+        )
         _set_model_provider(config, "minimax", pconfig.inference_base_url)
 
-    elif provider_idx == 7:  # MiniMax China
+    elif provider_idx == 8:  # MiniMax China
         selected_provider = "minimax-cn"
         print()
         print_header("MiniMax China API Key")
@@ -1137,23 +1225,28 @@ def setup_model_provider(config: dict):
         if existing_custom:
             save_env_value("OPENAI_BASE_URL", "")
             save_env_value("OPENAI_API_KEY", "")
-        _update_config_for_provider("minimax-cn", pconfig.inference_base_url, default_model="MiniMax-M2.5")
+        _update_config_for_provider(
+            "minimax-cn", pconfig.inference_base_url, default_model="MiniMax-M2.5"
+        )
         _set_model_provider(config, "minimax-cn", pconfig.inference_base_url)
 
-    elif provider_idx == 8:  # Anthropic
+    elif provider_idx == 9:  # Anthropic
         selected_provider = "anthropic"
         print()
         print_header("Anthropic Authentication")
         from hermes_cli.auth import PROVIDER_REGISTRY
         from hermes_cli.config import save_anthropic_api_key, save_anthropic_oauth_token
+
         pconfig = PROVIDER_REGISTRY["anthropic"]
 
         # Check ALL credential sources
         import os as _os
         from agent.anthropic_adapter import (
-            read_claude_code_credentials, is_claude_code_token_valid,
+            read_claude_code_credentials,
+            is_claude_code_token_valid,
             run_oauth_setup_token,
         )
+
         cc_creds = read_claude_code_credentials()
         cc_valid = bool(cc_creds and is_claude_code_token_valid(cc_creds))
 
@@ -1194,8 +1287,12 @@ def setup_model_provider(config: dict):
                 # OAuth setup-token flow
                 try:
                     print()
-                    print_info("Running 'claude setup-token' — follow the prompts below.")
-                    print_info("A browser window will open for you to authorize access.")
+                    print_info(
+                        "Running 'claude setup-token' — follow the prompts below."
+                    )
+                    print_info(
+                        "A browser window will open for you to authorize access."
+                    )
                     print()
                     token = run_oauth_setup_token()
                     if token:
@@ -1204,12 +1301,16 @@ def setup_model_provider(config: dict):
                     else:
                         # Subprocess completed but no token auto-detected
                         print()
-                        token = prompt("Paste setup-token here (if displayed above)", password=True)
+                        token = prompt(
+                            "Paste setup-token here (if displayed above)", password=True
+                        )
                         if token:
                             save_anthropic_oauth_token(token, save_fn=save_env_value)
                             print_success("Setup-token saved")
                         else:
-                            print_warning("Skipped — agent won't work without credentials")
+                            print_warning(
+                                "Skipped — agent won't work without credentials"
+                            )
                 except FileNotFoundError:
                     print()
                     print_info("The 'claude' CLI is required for OAuth login.")
@@ -1226,7 +1327,9 @@ def setup_model_provider(config: dict):
                         print_warning("Skipped — install Claude Code and re-run setup")
             else:
                 print()
-                print_info("Get an API key at: https://console.anthropic.com/settings/keys")
+                print_info(
+                    "Get an API key at: https://console.anthropic.com/settings/keys"
+                )
                 print()
                 api_key = prompt("API key (sk-ant-...)", password=True)
                 if api_key:
@@ -1283,7 +1386,9 @@ def setup_model_provider(config: dict):
             "anthropic": "Anthropic",
             "custom": "your custom endpoint",
         }
-        _prov_display = _prov_names.get(selected_provider, selected_provider or "your provider")
+        _prov_display = _prov_names.get(
+            selected_provider, selected_provider or "your provider"
+        )
 
         print()
         print_header("Vision & Image Analysis (optional)")
@@ -1307,7 +1412,10 @@ def setup_model_provider(config: dict):
             else:
                 print_info("Skipped — vision won't be available")
         elif _vision_idx == 1:  # OpenAI-compatible endpoint
-            _base_url = prompt("  Base URL (blank for OpenAI)").strip() or "https://api.openai.com/v1"
+            _base_url = (
+                prompt("  Base URL (blank for OpenAI)").strip()
+                or "https://api.openai.com/v1"
+            )
             _api_key_label = "  API key"
             if "api.openai.com" in _base_url.lower():
                 _api_key_label = "  OpenAI API key"
@@ -1316,7 +1424,13 @@ def setup_model_provider(config: dict):
                 save_env_value("OPENAI_API_KEY", _oai_key)
                 save_env_value("OPENAI_BASE_URL", _base_url)
                 if "api.openai.com" in _base_url.lower():
-                    _oai_vision_models = ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano"]
+                    _oai_vision_models = [
+                        "gpt-4o",
+                        "gpt-4o-mini",
+                        "gpt-4.1",
+                        "gpt-4.1-mini",
+                        "gpt-4.1-nano",
+                    ]
                     _vm_choices = _oai_vision_models + ["Use default (gpt-4o-mini)"]
                     _vm_idx = prompt_choice("Select vision model:", _vm_choices, 0)
                     _selected_vision_model = (
@@ -1325,7 +1439,9 @@ def setup_model_provider(config: dict):
                         else "gpt-4o-mini"
                     )
                 else:
-                    _selected_vision_model = prompt("  Vision model (blank = use main/custom default)").strip()
+                    _selected_vision_model = prompt(
+                        "  Vision model (blank = use main/custom default)"
+                    ).strip()
                 save_env_value("AUXILIARY_VISION_MODEL", _selected_vision_model)
                 print_success(
                     f"Vision configured with {_base_url}"
@@ -1334,7 +1450,9 @@ def setup_model_provider(config: dict):
             else:
                 print_info("Skipped — vision won't be available")
         else:
-            print_info("Skipped — add later with 'hermes setup' or configure AUXILIARY_VISION_* settings")
+            print_info(
+                "Skipped — add later with 'hermes setup' or configure AUXILIARY_VISION_* settings"
+            )
 
     # ── Model Selection (adapts based on provider) ──
     if selected_provider != "custom":  # Custom already prompted for model name
@@ -1392,7 +1510,10 @@ def setup_model_provider(config: dict):
                 codex_creds = resolve_codex_runtime_credentials()
                 codex_token = codex_creds.get("api_key")
             except Exception as exc:
-                logger.debug("Could not resolve Codex runtime credentials for model list: %s", exc)
+                logger.debug(
+                    "Could not resolve Codex runtime credentials for model list: %s",
+                    exc,
+                )
 
             codex_models = get_codex_model_ids(access_token=codex_token)
 
@@ -1416,18 +1537,26 @@ def setup_model_provider(config: dict):
             _set_model_provider(config, "openai-codex", DEFAULT_CODEX_BASE_URL)
         elif selected_provider in ("zai", "kimi-coding", "minimax", "minimax-cn"):
             _setup_provider_model_selection(
-                config, selected_provider, current_model,
-                prompt_choice, prompt,
+                config,
+                selected_provider,
+                current_model,
+                prompt_choice,
+                prompt,
             )
         elif selected_provider == "anthropic":
             # Try live model list first, fall back to static
             from hermes_cli.models import provider_model_ids
+
             live_models = provider_model_ids("anthropic")
-            anthropic_models = live_models if live_models else [
-                "claude-opus-4-6",
-                "claude-sonnet-4-6",
-                "claude-haiku-4-5-20251001",
-            ]
+            anthropic_models = (
+                live_models
+                if live_models
+                else [
+                    "claude-opus-4-6",
+                    "claude-sonnet-4-6",
+                    "claude-haiku-4-5-20251001",
+                ]
+            )
             model_choices = list(anthropic_models)
             model_choices.append("Custom model")
             model_choices.append(f"Keep current ({current_model})")
@@ -2119,9 +2248,7 @@ def setup_gateway(config: dict):
                             uid = uid[5:]
                         if uid:
                             cleaned_ids.append(uid)
-                    save_env_value(
-                        "DISCORD_ALLOWED_USERS", ",".join(cleaned_ids)
-                    )
+                    save_env_value("DISCORD_ALLOWED_USERS", ",".join(cleaned_ids))
                     print_success("Discord allowlist configured")
 
     # ── Slack ──
@@ -2289,7 +2416,9 @@ def setup_gateway(config: dict):
                     installed_scope = None
                     did_install = False
                     if _is_linux:
-                        installed_scope, did_install = install_linux_gateway_from_setup(force=False)
+                        installed_scope, did_install = install_linux_gateway_from_setup(
+                            force=False
+                        )
                     else:
                         launchd_install(force=False)
                         did_install = True
@@ -2308,7 +2437,9 @@ def setup_gateway(config: dict):
             else:
                 print_info("  You can install later: hermes gateway install")
                 if _is_linux:
-                    print_info("  Or as a boot-time service: sudo hermes gateway install --system")
+                    print_info(
+                        "  Or as a boot-time service: sudo hermes gateway install --system"
+                    )
                 print_info("  Or run in foreground:  hermes gateway")
         else:
             print_info("Start the gateway to bring your bots online:")
@@ -2394,6 +2525,7 @@ def _offer_openclaw_migration(hermes_home: Path) -> bool:
         # Register in sys.modules so @dataclass can resolve the module
         # (Python 3.11+ requires this for dynamically loaded modules)
         import sys as _sys
+
         _sys.modules[spec.name] = mod
         try:
             spec.loader.exec_module(mod)
@@ -2475,7 +2607,7 @@ def run_setup_wizard(args):
     hermes_home = get_hermes_home()
 
     # Detect non-interactive environments (headless SSH, Docker, CI/CD)
-    non_interactive = getattr(args, 'non_interactive', False)
+    non_interactive = getattr(args, "non_interactive", False)
     if not non_interactive and not is_interactive_stdin():
         non_interactive = True
 

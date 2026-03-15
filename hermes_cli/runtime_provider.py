@@ -13,6 +13,7 @@ from hermes_cli.auth import (
     resolve_provider,
     resolve_nous_runtime_credentials,
     resolve_codex_runtime_credentials,
+    resolve_github_copilot_runtime_credentials,
     resolve_api_key_provider_credentials,
 )
 from hermes_cli.config import load_config
@@ -106,8 +107,7 @@ def _resolve_named_custom_runtime(
         return None
 
     base_url = (
-        (explicit_base_url or "").strip()
-        or custom_provider.get("base_url", "")
+        (explicit_base_url or "").strip() or custom_provider.get("base_url", "")
     ).rstrip("/")
     if not base_url:
         return None
@@ -135,8 +135,12 @@ def _resolve_openrouter_runtime(
     explicit_base_url: Optional[str] = None,
 ) -> Dict[str, Any]:
     model_cfg = _get_model_config()
-    cfg_base_url = model_cfg.get("base_url") if isinstance(model_cfg.get("base_url"), str) else ""
-    cfg_provider = model_cfg.get("provider") if isinstance(model_cfg.get("provider"), str) else ""
+    cfg_base_url = (
+        model_cfg.get("base_url") if isinstance(model_cfg.get("base_url"), str) else ""
+    )
+    cfg_provider = (
+        model_cfg.get("provider") if isinstance(model_cfg.get("provider"), str) else ""
+    )
     requested_norm = (requested_provider or "").strip().lower()
     cfg_provider = cfg_provider.strip().lower()
 
@@ -226,7 +230,9 @@ def resolve_runtime_provider(
 
     if provider == "nous":
         creds = resolve_nous_runtime_credentials(
-            min_key_ttl_seconds=max(60, int(os.getenv("HERMES_NOUS_MIN_KEY_TTL_SECONDS", "1800"))),
+            min_key_ttl_seconds=max(
+                60, int(os.getenv("HERMES_NOUS_MIN_KEY_TTL_SECONDS", "1800"))
+            ),
             timeout_seconds=float(os.getenv("HERMES_NOUS_TIMEOUT_SECONDS", "15")),
         )
         return {
@@ -251,9 +257,24 @@ def resolve_runtime_provider(
             "requested_provider": requested_provider,
         }
 
+    if provider in {"github-copilot", "github-copilot-enterprise"}:
+        creds = resolve_github_copilot_runtime_credentials(provider_id=provider)
+        return {
+            "provider": provider,
+            "api_mode": "chat_completions",
+            "base_url": creds.get("base_url", "").rstrip("/"),
+            "api_key": creds.get("api_key", ""),
+            "source": creds.get("source", "hermes-auth-store"),
+            "last_refresh": creds.get("last_refresh"),
+            "default_headers": dict(creds.get("default_headers") or {}),
+            "enterprise_url": creds.get("enterprise_url"),
+            "requested_provider": requested_provider,
+        }
+
     # Anthropic (native Messages API)
     if provider == "anthropic":
         from agent.anthropic_adapter import resolve_anthropic_token
+
         token = resolve_anthropic_token()
         if not token:
             raise AuthError(

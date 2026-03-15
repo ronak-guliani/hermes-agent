@@ -15,19 +15,19 @@ from typing import Any, Optional
 
 # (model_id, display description shown in menus)
 OPENROUTER_MODELS: list[tuple[str, str]] = [
-    ("anthropic/claude-opus-4.6",       "recommended"),
-    ("anthropic/claude-sonnet-4.5",     ""),
-    ("openai/gpt-5.4-pro",              ""),
-    ("openai/gpt-5.4",                  ""),
-    ("openai/gpt-5.3-codex",            ""),
-    ("google/gemini-3-pro-preview",     ""),
-    ("google/gemini-3-flash-preview",   ""),
-    ("qwen/qwen3.5-plus-02-15",         ""),
-    ("qwen/qwen3.5-35b-a3b",            ""),
-    ("stepfun/step-3.5-flash",          ""),
-    ("z-ai/glm-5",                      ""),
-    ("moonshotai/kimi-k2.5",            ""),
-    ("minimax/minimax-m2.5",            ""),
+    ("anthropic/claude-opus-4.6", "recommended"),
+    ("anthropic/claude-sonnet-4.5", ""),
+    ("openai/gpt-5.4-pro", ""),
+    ("openai/gpt-5.4", ""),
+    ("openai/gpt-5.3-codex", ""),
+    ("google/gemini-3-pro-preview", ""),
+    ("google/gemini-3-flash-preview", ""),
+    ("qwen/qwen3.5-plus-02-15", ""),
+    ("qwen/qwen3.5-35b-a3b", ""),
+    ("stepfun/step-3.5-flash", ""),
+    ("z-ai/glm-5", ""),
+    ("moonshotai/kimi-k2.5", ""),
+    ("minimax/minimax-m2.5", ""),
 ]
 
 _PROVIDER_MODELS: dict[str, list[str]] = {
@@ -44,6 +44,20 @@ _PROVIDER_MODELS: dict[str, list[str]] = {
         "gpt-5.2-codex",
         "gpt-5.1-codex-mini",
         "gpt-5.1-codex-max",
+    ],
+    "github-copilot": [
+        "gpt-5",
+        "gpt-5-mini",
+        "claude-sonnet-4",
+        "claude-haiku-4.5",
+        "gemini-3-flash-preview",
+    ],
+    "github-copilot-enterprise": [
+        "gpt-5",
+        "gpt-5-mini",
+        "claude-sonnet-4",
+        "claude-haiku-4.5",
+        "gemini-3-flash-preview",
     ],
     "zai": [
         "glm-5",
@@ -83,6 +97,8 @@ _PROVIDER_MODELS: dict[str, list[str]] = {
 _PROVIDER_LABELS = {
     "openrouter": "OpenRouter",
     "openai-codex": "OpenAI Codex",
+    "github-copilot": "GitHub Copilot",
+    "github-copilot-enterprise": "GitHub Copilot Enterprise",
     "nous": "Nous Portal",
     "zai": "Z.AI / GLM",
     "kimi-coding": "Kimi / Moonshot",
@@ -103,6 +119,7 @@ _PROVIDER_ALIASES = {
     "minimax_cn": "minimax-cn",
     "claude": "anthropic",
     "claude-code": "anthropic",
+    "copilot": "github-copilot",
 }
 
 
@@ -135,8 +152,16 @@ def list_available_providers() -> list[dict[str, str]]:
     """
     # Canonical providers in display order
     _PROVIDER_ORDER = [
-        "openrouter", "nous", "openai-codex",
-        "zai", "kimi-coding", "minimax", "minimax-cn", "anthropic",
+        "openrouter",
+        "nous",
+        "openai-codex",
+        "github-copilot",
+        "github-copilot-enterprise",
+        "zai",
+        "kimi-coding",
+        "minimax",
+        "minimax-cn",
+        "anthropic",
     ]
     # Build reverse alias map
     aliases_for: dict[str, list[str]] = {}
@@ -151,16 +176,19 @@ def list_available_providers() -> list[dict[str, str]]:
         has_creds = False
         try:
             from hermes_cli.runtime_provider import resolve_runtime_provider
+
             runtime = resolve_runtime_provider(requested=pid)
             has_creds = bool(runtime.get("api_key"))
         except Exception:
             pass
-        result.append({
-            "id": pid,
-            "label": label,
-            "aliases": alias_list,
-            "authenticated": has_creds,
-        })
+        result.append(
+            {
+                "id": pid,
+                "label": label,
+                "aliases": alias_list,
+                "authenticated": has_creds,
+            }
+        )
     return result
 
 
@@ -185,7 +213,7 @@ def parse_model_input(raw: str, current_provider: str) -> tuple[str, str]:
     colon = stripped.find(":")
     if colon > 0:
         provider_part = stripped[:colon].strip().lower()
-        model_part = stripped[colon + 1:].strip()
+        model_part = stripped[colon + 1 :].strip()
         if provider_part and model_part and provider_part in _KNOWN_PROVIDER_NAMES:
             return (normalize_provider(provider_part), model_part)
     return (current_provider, stripped)
@@ -246,13 +274,33 @@ def provider_model_ids(provider: Optional[str]) -> list[str]:
         from hermes_cli.codex_models import get_codex_model_ids
 
         return get_codex_model_ids()
+    if normalized in {"github-copilot", "github-copilot-enterprise"}:
+        try:
+            from hermes_cli.runtime_provider import resolve_runtime_provider
+
+            runtime = resolve_runtime_provider(requested=normalized)
+            live = fetch_api_models(
+                runtime.get("api_key"),
+                runtime.get("base_url"),
+                headers=runtime.get("default_headers"),
+            )
+            if live:
+                return live
+        except Exception:
+            pass
     if normalized == "nous":
         # Try live Nous Portal /models endpoint
         try:
-            from hermes_cli.auth import fetch_nous_models, resolve_nous_runtime_credentials
+            from hermes_cli.auth import (
+                fetch_nous_models,
+                resolve_nous_runtime_credentials,
+            )
+
             creds = resolve_nous_runtime_credentials()
             if creds:
-                live = fetch_nous_models(creds.get("api_key", ""), creds.get("base_url", ""))
+                live = fetch_nous_models(
+                    creds.get("api_key", ""), creds.get("base_url", "")
+                )
                 if live:
                     return live
         except Exception:
@@ -283,6 +331,7 @@ def _fetch_anthropic_models(timeout: float = 5.0) -> Optional[list[str]]:
     if _is_oauth_token(token):
         headers["Authorization"] = f"Bearer {token}"
         from agent.anthropic_adapter import _COMMON_BETAS, _OAUTH_ONLY_BETAS
+
         headers["anthropic-beta"] = ",".join(_COMMON_BETAS + _OAUTH_ONLY_BETAS)
     else:
         headers["x-api-key"] = token
@@ -296,14 +345,18 @@ def _fetch_anthropic_models(timeout: float = 5.0) -> Optional[list[str]]:
             data = json.loads(resp.read().decode())
             models = [m["id"] for m in data.get("data", []) if m.get("id")]
             # Sort: latest/largest first (opus > sonnet > haiku, higher version first)
-            return sorted(models, key=lambda m: (
-                "opus" not in m,      # opus first
-                "sonnet" not in m,    # then sonnet
-                "haiku" not in m,     # then haiku
-                m,                    # alphabetical within tier
-            ))
+            return sorted(
+                models,
+                key=lambda m: (
+                    "opus" not in m,  # opus first
+                    "sonnet" not in m,  # then sonnet
+                    "haiku" not in m,  # then haiku
+                    m,  # alphabetical within tier
+                ),
+            )
     except Exception as e:
         import logging
+
         logging.getLogger(__name__).debug("Failed to fetch Anthropic models: %s", e)
         return None
 
@@ -311,6 +364,7 @@ def _fetch_anthropic_models(timeout: float = 5.0) -> Optional[list[str]]:
 def fetch_api_models(
     api_key: Optional[str],
     base_url: Optional[str],
+    headers: Optional[dict[str, str]] = None,
     timeout: float = 5.0,
 ) -> Optional[list[str]]:
     """Fetch the list of available model IDs from the provider's ``/models`` endpoint.
@@ -322,11 +376,11 @@ def fetch_api_models(
         return None
 
     url = base_url.rstrip("/") + "/models"
-    headers: dict[str, str] = {}
+    request_headers = dict(headers or {})
     if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+        request_headers["Authorization"] = f"Bearer {api_key}"
 
-    req = urllib.request.Request(url, headers=headers)
+    req = urllib.request.Request(url, headers=request_headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode())
@@ -405,7 +459,9 @@ def validate_requested_model(
             suggestions = get_close_matches(requested, api_models, n=3, cutoff=0.5)
             suggestion_text = ""
             if suggestions:
-                suggestion_text = "\n  Similar models: " + ", ".join(f"`{s}`" for s in suggestions)
+                suggestion_text = "\n  Similar models: " + ", ".join(
+                    f"`{s}`" for s in suggestions
+                )
 
             return {
                 "accepted": True,

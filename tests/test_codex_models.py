@@ -19,7 +19,11 @@ def test_get_codex_model_ids_prioritizes_default_and_cache(tmp_path, monkeypatch
                     {"slug": "gpt-5.3-codex", "priority": 20, "supported_in_api": True},
                     {"slug": "gpt-5.1-codex", "priority": 5, "supported_in_api": True},
                     {"slug": "gpt-5.4", "priority": 1, "supported_in_api": True},
-                    {"slug": "gpt-5-hidden-codex", "priority": 2, "visibility": "hidden"},
+                    {
+                        "slug": "gpt-5-hidden-codex",
+                        "priority": 2,
+                        "visibility": "hidden",
+                    },
                 ]
             }
         )
@@ -41,6 +45,7 @@ def test_setup_wizard_codex_import_resolves():
     # This mirrors the exact import used in hermes_cli/setup.py line 873.
     # A prior bug had 'get_codex_models' (wrong) instead of 'get_codex_model_ids'.
     from hermes_cli.codex_models import get_codex_model_ids as setup_import
+
     assert callable(setup_import)
 
 
@@ -64,7 +69,12 @@ def test_get_codex_model_ids_adds_forward_compat_models_from_templates(monkeypat
 
     models = get_codex_model_ids(access_token="codex-access-token")
 
-    assert models == ["gpt-5.2-codex", "gpt-5.3-codex", "gpt-5.4", "gpt-5.3-codex-spark"]
+    assert models == [
+        "gpt-5.2-codex",
+        "gpt-5.3-codex",
+        "gpt-5.4",
+        "gpt-5.3-codex-spark",
+    ]
 
 
 def test_model_command_uses_runtime_access_token_for_codex_list(monkeypatch):
@@ -104,6 +114,53 @@ def test_model_command_uses_runtime_access_token_for_codex_list(monkeypatch):
     assert captured["access_token"] == "codex-access-token"
     assert captured["model_ids"] == ["gpt-5.2-codex", "gpt-5.2"]
     assert captured["current_model"] == "openai/gpt-5.4"
+
+
+def test_model_command_uses_copilot_runtime_headers_for_model_list(monkeypatch):
+    from hermes_cli.main import _model_flow_github_copilot
+
+    captured = {}
+
+    monkeypatch.setattr(
+        "hermes_cli.auth.get_github_copilot_auth_status",
+        lambda provider_id: {"logged_in": provider_id == "github-copilot"},
+    )
+    monkeypatch.setattr(
+        "hermes_cli.auth.resolve_github_copilot_runtime_credentials",
+        lambda *args, **kwargs: {
+            "api_key": "copilot-access-token",
+            "base_url": "https://api.githubcopilot.com",
+            "default_headers": {
+                "Openai-Intent": "conversation-edits",
+                "x-initiator": "user",
+            },
+        },
+    )
+
+    def _fake_fetch_api_models(api_key, base_url, headers=None, timeout=5.0):
+        captured["api_key"] = api_key
+        captured["base_url"] = base_url
+        captured["headers"] = dict(headers or {})
+        return ["gpt-5-mini", "gpt-5"]
+
+    def _fake_prompt_model_selection(model_ids, current_model=""):
+        captured["model_ids"] = list(model_ids)
+        captured["current_model"] = current_model
+        return None
+
+    monkeypatch.setattr("hermes_cli.models.fetch_api_models", _fake_fetch_api_models)
+    monkeypatch.setattr(
+        "hermes_cli.auth._prompt_model_selection",
+        _fake_prompt_model_selection,
+    )
+
+    _model_flow_github_copilot({}, current_model="gpt-5")
+
+    assert captured["api_key"] == "copilot-access-token"
+    assert captured["base_url"] == "https://api.githubcopilot.com"
+    assert captured["headers"]["Openai-Intent"] == "conversation-edits"
+    assert captured["model_ids"] == ["gpt-5-mini", "gpt-5"]
+    assert captured["current_model"] == "gpt-5"
 
 
 # ── Tests for _normalize_model_for_provider ──────────────────────────
@@ -188,23 +245,33 @@ class TestNormalizeModelForProvider:
     def test_default_model_replaced(self):
         """The untouched default (anthropic/claude-opus-4.6) gets swapped."""
         import cli as _cli_mod
+
         _clean_config = {
             "model": {
                 "default": "anthropic/claude-opus-4.6",
                 "base_url": "https://openrouter.ai/api/v1",
                 "provider": "auto",
             },
-            "display": {"compact": False, "tool_progress": "all", "resume_display": "full"},
+            "display": {
+                "compact": False,
+                "tool_progress": "all",
+                "resume_display": "full",
+            },
             "agent": {},
             "terminal": {"env_type": "local"},
         }
         # Don't pass model= so _model_is_default is True
         with (
             patch("cli.get_tool_definitions", return_value=[]),
-            patch.dict("os.environ", {"LLM_MODEL": "", "HERMES_MAX_ITERATIONS": ""}, clear=False),
+            patch.dict(
+                "os.environ",
+                {"LLM_MODEL": "", "HERMES_MAX_ITERATIONS": ""},
+                clear=False,
+            ),
             patch.dict(_cli_mod.__dict__, {"CLI_CONFIG": _clean_config}),
         ):
             from cli import HermesCLI
+
             cli = HermesCLI()
 
         assert cli._model_is_default is True
@@ -220,22 +287,32 @@ class TestNormalizeModelForProvider:
     def test_default_fallback_when_api_fails(self):
         """Default model falls back to gpt-5.3-codex when API unreachable."""
         import cli as _cli_mod
+
         _clean_config = {
             "model": {
                 "default": "anthropic/claude-opus-4.6",
                 "base_url": "https://openrouter.ai/api/v1",
                 "provider": "auto",
             },
-            "display": {"compact": False, "tool_progress": "all", "resume_display": "full"},
+            "display": {
+                "compact": False,
+                "tool_progress": "all",
+                "resume_display": "full",
+            },
             "agent": {},
             "terminal": {"env_type": "local"},
         }
         with (
             patch("cli.get_tool_definitions", return_value=[]),
-            patch.dict("os.environ", {"LLM_MODEL": "", "HERMES_MAX_ITERATIONS": ""}, clear=False),
+            patch.dict(
+                "os.environ",
+                {"LLM_MODEL": "", "HERMES_MAX_ITERATIONS": ""},
+                clear=False,
+            ),
             patch.dict(_cli_mod.__dict__, {"CLI_CONFIG": _clean_config}),
         ):
             from cli import HermesCLI
+
             cli = HermesCLI()
 
         with patch(

@@ -26,6 +26,61 @@ def test_resolve_runtime_provider_codex(monkeypatch):
     assert resolved["requested_provider"] == "openai-codex"
 
 
+def test_resolve_runtime_provider_github_copilot(monkeypatch):
+    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "github-copilot")
+    monkeypatch.setattr(
+        rp,
+        "resolve_github_copilot_runtime_credentials",
+        lambda provider_id: {
+            "provider": provider_id,
+            "base_url": "https://api.githubcopilot.com",
+            "api_key": "copilot-token",
+            "source": "hermes-auth-store",
+            "last_refresh": "2026-03-15T00:00:00Z",
+            "default_headers": {
+                "Openai-Intent": "conversation-edits",
+                "User-Agent": "HermesAgent/0.2.0",
+                "x-initiator": "user",
+            },
+        },
+    )
+
+    resolved = rp.resolve_runtime_provider(requested="github-copilot")
+
+    assert resolved["provider"] == "github-copilot"
+    assert resolved["api_mode"] == "chat_completions"
+    assert resolved["base_url"] == "https://api.githubcopilot.com"
+    assert resolved["api_key"] == "copilot-token"
+    assert resolved["default_headers"]["Openai-Intent"] == "conversation-edits"
+    assert resolved["requested_provider"] == "github-copilot"
+
+
+def test_resolve_runtime_provider_github_copilot_enterprise(monkeypatch):
+    monkeypatch.setattr(
+        rp, "resolve_provider", lambda *a, **k: "github-copilot-enterprise"
+    )
+    monkeypatch.setattr(
+        rp,
+        "resolve_github_copilot_runtime_credentials",
+        lambda provider_id: {
+            "provider": provider_id,
+            "base_url": "https://copilot-api.example.ghe.com",
+            "api_key": "enterprise-copilot-token",
+            "source": "hermes-auth-store",
+            "last_refresh": "2026-03-15T00:00:00Z",
+            "enterprise_url": "example.ghe.com",
+            "default_headers": {"x-initiator": "user"},
+        },
+    )
+
+    resolved = rp.resolve_runtime_provider(requested="github-copilot-enterprise")
+
+    assert resolved["provider"] == "github-copilot-enterprise"
+    assert resolved["api_mode"] == "chat_completions"
+    assert resolved["base_url"] == "https://copilot-api.example.ghe.com"
+    assert resolved["enterprise_url"] == "example.ghe.com"
+
+
 def test_resolve_runtime_provider_openrouter_explicit(monkeypatch):
     monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
     monkeypatch.setattr(rp, "_get_model_config", lambda: {})
